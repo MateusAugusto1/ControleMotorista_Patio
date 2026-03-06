@@ -1,0 +1,115 @@
+{
+  "users": [
+    {
+      "id": "seed-admin-id",
+      "name": "Administrador",
+      "username": "admin",
+      "passwordHash": "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
+      "role": "admin",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "seed-conf-1",
+      "name": "Conferente 1",
+      "username": "conferente1",
+      "passwordHash": "6ee6703ac394432823f2e33b6af92d548472efac87dc1187895ab847b91c6ddd",
+      "role": "conferente",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "seed-conf-2",
+      "name": "Conferente 2",
+      "username": "conferente2",
+      "passwordHash": "fd53fa0aec5179d9533df225d1d5fea3882acebb6209b6e5d74669c93d93cca3",
+      "role": "conferente",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "seed-conf-3",
+      "name": "Conferente 3",
+      "username": "conferente3",
+      "passwordHash": "f7ef4152c0bb50c4ab0be96dc5b33b9c6a1ae6d57d256e3b73aa64e7159fee29",
+      "role": "conferente",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "records": [],
+  "gateLogs": [],
+  "calls": [],
+  "messages": [],
+  "templates": [],
+  "incidents": [
+    {
+      "id": "70d4d705-ac26-4686-adcc-8206b61235f1",
+      "type": "carreta recusada",
+      "description": "aa",
+      "severity": "media",
+      "createdAt": "2026-03-06T17:42:53.757Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "photos": []
+    },
+    {
+      "id": "977b71d0-3afc-44aa-95b8-b0138d7a3074",
+      "type": "carreta recusada",
+      "description": "",
+      "severity": "media",
+      "createdAt": "2026-03-06T17:42:45.188Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "photos": []
+    },
+    {
+      "id": "0dadfb92-5f45-4b7d-9e03-3006758fd9a7",
+      "type": "carreta recusada",
+      "description": "",
+      "severity": "media",
+      "createdAt": "2026-03-06T17:42:45.044Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "photos": []
+    },
+    {
+      "id": "2fed40fe-d1ea-4282-896a-bea251cd7c32",
+      "type": "carreta recusada",
+      "description": "",
+      "severity": "media",
+      "createdAt": "2026-03-06T17:42:44.876Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "photos": []
+    },
+    {
+      "id": "6a37611b-bab0-42c1-ae3b-19c70a38d280",
+      "type": "carreta recusada",
+      "description": "",
+      "severity": "media",
+      "createdAt": "2026-03-06T17:42:44.709Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "photos": []
+    },
+    {
+      "id": "79d4b14e-79bb-41f8-939c-3c19ab55920b",
+      "type": "carreta recusada",
+      "description": "",
+      "severity": "media",
+      "createdAt": "2026-03-06T17:42:44.526Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "photos": []
+    }
+  ],
+  "visitors": [],
+  "clients": [],
+  "carriers": [],
+  "settings": {
+    "docks": [],
+    "sla": {
+      "queueMin": 30,
+      "dockMin": 120,
+      "yardMin": 360
+    }
+  },
+  "exceptionActions": []
+}

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pátio Logístico | Operação Organizada</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#b50918" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Pátio Logístico · Painel Organizado</h1>
+    <div id="session-info"></div>
+  </header>
+
+  <main class="layout">
+    <section class="card" id="auth-card">
+      <h2>Acesso</h2>
+      <div class="tabs">
+        <button class="tab active" data-tab="login">Entrar</button>
+        <button class="tab" data-tab="register">Criar conta</button>
+      </div>
+      <form id="login-form" class="stack">
+        <select id="login-role" required>
+          <option value="admin">Administrador</option>
+          <option value="conferente">Conferente</option>
+        </select>
+        <input id="login-username" placeholder="Usuário" required />
+        <input id="login-password" type="password" placeholder="Senha" required />
+        <button type="submit">Entrar</button>
+      </form>
+      <form id="register-form" class="stack hidden">
+        <input id="register-name" placeholder="Nome" required />
+        <input id="register-username" placeholder="Usuário" required />
+        <input id="register-password" type="password" placeholder="Senha (mín. 8)" required />
+        <select id="register-role"><option value="conferente">Conferente</option><option value="admin">Administrador</option></select>
+        <button type="submit">Criar conta</button>
+      </form>
+      <p id="auth-message" class="message"></p>
+      <p class="hint">Usuários iniciais: <strong>admin/admin123</strong>, <strong>conferente1/conf12345</strong>, <strong>conferente2/conf22345</strong>, <strong>conferente3/conf32345</strong>. Para novos acessos, é obrigatório cadastro com senha.</p>
+    </section>
+
+    <section class="card hidden" id="app-card">
+      <div class="app-shell">
+        <aside class="sidebar">
+          <h3>Menu</h3>
+          <button class="nav-btn active" data-topic="lancamentos">Lançamentos</button>
+          <button class="nav-btn" data-topic="registros">Registros</button>
+          <button class="nav-btn" data-topic="relatorios">Relatórios</button>
+          <button class="nav-btn" data-topic="tv">Painel TV</button>
+          <button class="nav-btn" data-topic="ocorrencias">Ocorrências</button>
+          <button id="logout" class="secondary logout">Sair</button>
+        </aside>
+
+        <section class="content">
+          <section class="topic active" id="topic-lancamentos">
+            <h2>Novo lançamento</h2>
+            <form id="driver-form" class="grid">
+              <input id="operationDate" type="date" required />
+              <input id="driverName" placeholder="Motorista" required />
+              <input id="plate" placeholder="Placa do cavalo" required />
+              <input id="trailerPlate" placeholder="Placa da carreta" required />
+              <input id="dock" placeholder="Doca" required />
+              <div class="team-members"><label>Equipe (4 pessoas - em linhas)</label><div class="team-grid"><input id="teamMember1" placeholder="Pessoa 1 da equipe" /><input id="teamMember2" placeholder="Pessoa 2 da equipe" /><input id="teamMember3" placeholder="Pessoa 3 da equipe" /><input id="teamMember4" placeholder="Pessoa 4 da equipe" /></div></div>
+              <select id="status" required><option>Não liberado</option><option>Em carregamento</option><option>Liberado</option><option>Bloqueado</option></select>
+              <input id="carrier" placeholder="Transportadora (admin)" />
+              <input id="client" placeholder="Cliente (admin)" />
+              <input id="document" placeholder="NF/Ordem (admin)" />
+              <input id="invoiceNumber" placeholder="Notas fiscais (NFs)" />
+              <input id="sealNumber" placeholder="Lacres" />
+              <label class="field-label">Horário de chegada</label>
+              <input id="arrivalTimeInput" type="datetime-local" />
+              <label class="field-label">Horário de saída</label>
+              <input id="exitTimeInput" type="datetime-local" />
+              <label class="field-label">Foto cavalo</label>
+              <input id="horsePhotoInput" type="file" accept="image/*" />
+              <label class="field-label">Foto carreta</label>
+              <input id="trailerPhotoInput" type="file" accept="image/*" />
+              <textarea id="notes" placeholder="Observações (admin)"></textarea>
+              <button type="submit">Registrar</button>
+            </form>
+          </section>
+
+          <section class="topic" id="topic-registros">
+            <h2>Registros do dia</h2>
+            <div class="toolbar">
+              <input type="date" id="dayFilter" />
+              <input type="search" id="search" placeholder="Buscar motorista, placa, doca, equipe" />
+              <select id="statusFilter"><option value="Todos">Todos</option><option>Não liberado</option><option>Em carregamento</option><option>Liberado</option><option>Bloqueado</option></select>
+              <label><input type="checkbox" id="showReleased" checked /> Mostrar liberados</label>
+            </div>
+            <div id="dashboard" class="dashboard"></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Data</th><th>Motorista</th><th>Cavalo</th><th>Carreta</th><th>Doca</th><th>Equipe</th><th>Status</th><th>Ações</th></tr></thead>
+                <tbody id="records-body"></tbody>
+              </table>
+            </div>
+            <div id="mobile-cards" class="mobile-cards"></div>
+            <input id="attachment-input" type="file" class="hidden" />
+          </section>
+
+          <section class="topic" id="topic-relatorios">
+            <h2>Relatórios estratégicos</h2>
+            <div id="occurrenceAlertCard" class="occurrence-alert hidden"></div>
+            <div id="rejectedTrailerCard" class="occurrence-alert hidden rejected"></div>
+            <div id="reports" class="reports-grid"></div>
+            <div class="report-editor">
+              <h3>Lançar horários de carregamento</h3>
+              <div class="inline-form">
+                <select id="reportRecordId"></select>
+                <input id="reportLoadStart" type="datetime-local" />
+                <button id="startReportTimeBtn" type="button">Lançar início</button>
+                <input id="reportLoadEnd" type="datetime-local" />
+                <button id="finishReportTimeBtn" type="button">Lançar finalização</button>
+              </div>
+            </div>
+            <div id="report-times-list" class="list"></div>
+            <div class="inline-form">
+              <button id="exportCsvBtn" type="button">Exportar CSV</button>
+              <button id="exportPdfBtn" type="button">Exportar PDF</button>
+            </div>
+          </section>
+
+
+          <section class="topic" id="topic-ocorrencias">
+            <h2>Tipos de ocorrência</h2>
+            <form id="occurrence-form" class="inline-form">
+              <select id="occurrenceType">
+                <option value="carreta recusada">Carreta recusada</option>
+                <option value="atraso do motorista">Atraso do motorista</option>
+                <option value="documentação incompleta">Documentação incompleta</option>
+                <option value="veículo fora do padrão">Veículo fora do padrão</option>
+                <option value="problema na carga">Problema na carga</option>
+              </select>
+              <input id="occurrenceDescription" placeholder="Detalhes da ocorrência" />
+              <input id="occurrencePhoto" type="file" accept="image/*" />
+              <button type="submit">Registrar ocorrência</button>
+            </form>
+            <div id="occurrence-list" class="list"></div>
+          </section>
+
+          <section class="topic" id="topic-tv">
+            <h2>Painel TV · Doca x Equipe</h2>
+            <label><input type="checkbox" id="tvAutoRefresh" checked /> Atualização automática</label>
+            <div id="dockBoard" class="dock-board"></div>
+          </section>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

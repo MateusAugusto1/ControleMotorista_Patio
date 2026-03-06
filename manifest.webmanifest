@@ -1,0 +1,18 @@
+{
+  "name": "Pátio Logístico",
+  "short_name": "Pátio",
+  "description": "Controle de motoristas no pátio com sincronização entre PC e mobile.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff4f5",
+  "theme_color": "#b50918",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
