@@ -17,6 +17,9 @@ button{background:var(--primary);border-color:var(--primary);color:#fff;font-wei
 .nav-btn.active{background:#fff;color:var(--primary);border-color:#fff;font-weight:700}
 .logout{margin-top:.6rem}
 .content{border:1px solid var(--line);border-radius:16px;background:#fff;padding:1rem}
+.role-hint{border:1px solid var(--line);border-radius:10px;padding:.55rem .65rem;margin:.2rem 0 .8rem;font-size:.92rem}
+.role-hint.admin{background:#fff3f4;color:#7f0911}
+.role-hint.conferente{background:#f7fafc;color:#304458}
 .topic{display:none}.topic.active{display:block}
 
 .grid{display:grid;grid-template-columns:repeat(4,minmax(170px,1fr));gap:.75rem}
@@ -61,3 +64,14 @@ th{border-bottom:1px solid var(--line)}
 @media (max-width:1100px){.app-shell{grid-template-columns:1fr}.sidebar{position:static;display:grid;grid-template-columns:repeat(3,minmax(120px,1fr));align-items:center}.logout{margin-top:0}.team-grid{grid-template-columns:1fr}}
 @media (max-width:900px){.grid{grid-template-columns:repeat(2,minmax(150px,1fr))}}
 @media (max-width:700px){.grid{grid-template-columns:1fr}.table-wrap{display:none}.mobile-cards{display:grid}.topbar{flex-direction:column;align-items:flex-start}.sidebar{grid-template-columns:1fr 1fr}.team-grid{grid-template-columns:1fr}}
+
+
+.details-row td{padding:0 !important;border:0;background:transparent}
+.details-wrap{max-height:0;overflow:hidden;transition:max-height .28s ease}
+.details-row.open .details-wrap{max-height:900px}
+.record-details-panel{border:1px solid #f2c9ce;background:#fff8f9;border-radius:12px;padding:.7rem;margin:.15rem .35rem .8rem}
+.record-details-grid{display:grid;grid-template-columns:repeat(4,minmax(160px,1fr));gap:.55rem}
+.record-details-grid label{display:flex;flex-direction:column;gap:.3rem;font-size:.82rem;color:#6e2a30}
+.record-details-grid textarea{min-height:64px}
+.toggle-details{cursor:pointer;text-decoration:underline;text-decoration-color:#efb5bc;text-underline-offset:2px}
+@media (max-width:900px){.record-details-grid{grid-template-columns:repeat(2,minmax(150px,1fr))}}

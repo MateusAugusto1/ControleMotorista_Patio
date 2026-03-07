@@ -442,6 +442,31 @@ function buildCsv(records) {
   return lines.join('\n');
 }
 
+function buildExcelLike(records) {
+  const headers = ['Data', 'Motorista', 'Placa Cavalo', 'Placa Carreta', 'Doca', 'Equipe', 'Status', 'Transportadora', 'Cliente', 'Chegada', 'Início Carga', 'Finalização', 'Saída'];
+  const lines = [headers.join('\t')];
+  for (const r of records) {
+    const row = [
+      r.operationDate,
+      r.driverName,
+      r.plate,
+      r.trailerPlate,
+      r.dock,
+      r.team,
+      r.status,
+      r.carrier,
+      r.client,
+      r.arrivalTime,
+      r.loadingStartedAt,
+      r.releasedAt,
+      r.exitTime,
+    ].map((v) => String(v ?? '').replace(/[\t\n\r]/g, ' '));
+    lines.push(row.join('\t'));
+  }
+  return lines.join('\n');
+}
+
+
 function buildSimplePdf(text) {
   const safe = text.replace(/[()\\]/g, '');
   const content = `BT /F1 10 Tf 40 780 Td (${safe.slice(0, 3000)}) Tj ET`;
@@ -702,10 +727,47 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Ocorrências e visitantes
-  if (pathname === '/api/incidents' && req.method === 'GET') return sendJson(res, 200, db.incidents.slice(0, 200).map((i) => ({ ...i, photos: Array.isArray(i.photos) ? i.photos : [] })));
+  if (pathname === '/api/incidents' && req.method === 'GET') return sendJson(res, 200, db.incidents.slice(0, 200).map((i) => ({ ...i, trailerPlate: String(i.trailerPlate || '').trim().toUpperCase(), repeatCount: Number(i.repeatCount || 1), photos: Array.isArray(i.photos) ? i.photos : [] })));
   if (pathname === '/api/incidents' && req.method === 'POST') {
     const body = await readBody(req);
-    const incident = { id: crypto.randomUUID(), type: String(body.type || 'ocorrencia').trim(), description: String(body.description || '').trim(), severity: String(body.severity || 'baixa').trim(), createdAt: nowIso(), createdBy: user.username, status: 'aberta', photos: [] };
+    const type = String(body.type || 'ocorrencia').trim();
+    const description = String(body.description || '').trim();
+    const trailerPlate = String(body.trailerPlate || '').trim().toUpperCase();
+    if (type.toLowerCase() === 'carreta recusada') {
+      const now = Date.now();
+      const windowMs = 1000 * 60 * 20;
+      const existingIndex = db.incidents.findIndex((x) => {
+        if (String(x.type || '').toLowerCase() !== 'carreta recusada') return false;
+        const samePlate = String(x.trailerPlate || '').trim().toUpperCase() === trailerPlate;
+        const sameDesc = String(x.description || '').trim().toLowerCase() === description.toLowerCase();
+        const recent = x.createdAt && (now - new Date(x.createdAt).getTime()) <= windowMs;
+        return recent && (samePlate || sameDesc);
+      });
+      if (existingIndex >= 0) {
+        const existing = db.incidents[existingIndex];
+        existing.repeatCount = Number(existing.repeatCount || 1) + 1;
+        existing.updatedAt = nowIso();
+        if (description) existing.description = description;
+        if (trailerPlate) existing.trailerPlate = trailerPlate;
+        db.incidents[existingIndex] = existing;
+        saveDb(db);
+        broadcast('incidentsUpdated', { by: user.username });
+        return sendJson(res, 200, existing);
+      }
+    }
+    const incident = {
+      id: crypto.randomUUID(),
+      type,
+      description,
+      trailerPlate,
+      severity: String(body.severity || 'baixa').trim(),
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+      createdBy: user.username,
+      status: 'aberta',
+      repeatCount: 1,
+      photos: [],
+    };
     db.incidents.unshift(incident);
     saveDb(db);
     broadcast('incidentsUpdated', { by: user.username });
@@ -851,6 +913,29 @@ const server = http.createServer(async (req, res) => {
       return res.end(pdf);
     }
     return sendJson(res, 400, { error: 'Formato inválido. Use csv ou pdf.' });
+  }
+
+  if (pathname === '/api/export-all' && req.method === 'GET') {
+    const format = String(url.searchParams.get('format') || 'xls').toLowerCase();
+    const list = db.records.map(hydrateRecord);
+    if (format === 'xls' || format === 'excel') {
+      const excel = buildExcelLike(list);
+      res.writeHead(200, { 'Content-Type': 'application/vnd.ms-excel; charset=utf-8', 'Content-Disposition': 'attachment; filename="patio-todos-dias.xls"' });
+      return res.end(excel);
+    }
+    if (format === 'pdf') {
+      const byDate = {};
+      for (const r of list) byDate[r.operationDate] = (byDate[r.operationDate] || 0) + 1;
+      const top = Object.entries(byDate).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 25).map(([d, q]) => `${d}: ${q}`).join(' | ');
+      const text = `Relatório geral de todos os dias
+Total de registros: ${list.length}
+Dias com lançamentos: ${Object.keys(byDate).length}
+Resumo por data: ${top || 'Sem dados'}`;
+      const pdf = buildSimplePdf(text);
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="patio-todos-dias.pdf"' });
+      return res.end(pdf);
+    }
+    return sendJson(res, 400, { error: 'Formato inválido. Use xls ou pdf.' });
   }
 
   if (pathname.startsWith('/uploads/')) return serveUpload(pathname, res);

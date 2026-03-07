@@ -55,6 +55,7 @@
         </aside>
 
         <section class="content">
+          <div id="role-hint" class="role-hint"></div>
           <section class="topic active" id="topic-lancamentos">
             <h2>Novo lançamento</h2>
             <form id="driver-form" class="grid">
@@ -115,18 +116,26 @@
                 <button id="startReportTimeBtn" type="button">Lançar início</button>
                 <input id="reportLoadEnd" type="datetime-local" />
                 <button id="finishReportTimeBtn" type="button">Lançar finalização</button>
+                <button id="quickRejectBtn" type="button" class="secondary admin-only">Carreta recusada (rápido)</button>
               </div>
             </div>
             <div id="report-times-list" class="list"></div>
+            <div class="report-editor admin-only" id="admin-tools-box">
+              <h3>Painel administrativo</h3>
+              <p>Somente admin: exportação PDF e ação rápida de carreta recusada.</p>
+            </div>
             <div class="inline-form">
-              <button id="exportCsvBtn" type="button">Exportar CSV</button>
-              <button id="exportPdfBtn" type="button">Exportar PDF</button>
+              <button id="exportCsvBtn" type="button">Exportar CSV (dia)</button>
+              <button id="exportPdfBtn" type="button" class="admin-only">Exportar PDF (dia)</button>
+              <button id="exportAllExcelBtn" type="button" class="admin-only">Exportar Excel (todos os dias)</button>
+              <button id="exportAllPdfBtn" type="button" class="admin-only">Exportar PDF (todos os dias)</button>
             </div>
           </section>
 
 
           <section class="topic" id="topic-ocorrencias">
             <h2>Tipos de ocorrência</h2>
+            <div id="rejectedTrailerCardOccurrence" class="occurrence-alert hidden rejected"></div>
             <form id="occurrence-form" class="inline-form">
               <select id="occurrenceType">
                 <option value="carreta recusada">Carreta recusada</option>
@@ -135,8 +144,9 @@
                 <option value="veículo fora do padrão">Veículo fora do padrão</option>
                 <option value="problema na carga">Problema na carga</option>
               </select>
+              <input id="occurrenceTrailerPlate" placeholder="Placa da carreta (opcional)" />
               <input id="occurrenceDescription" placeholder="Detalhes da ocorrência" />
-              <input id="occurrencePhoto" type="file" accept="image/*" />
+              <input id="occurrencePhoto" type="file" accept="image/*" class="admin-only" />
               <button type="submit">Registrar ocorrência</button>
             </form>
             <div id="occurrence-list" class="list"></div>

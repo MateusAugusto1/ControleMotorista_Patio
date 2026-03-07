@@ -30,13 +30,17 @@ const reportLoadStart = document.getElementById('reportLoadStart');
 const reportLoadEnd = document.getElementById('reportLoadEnd');
 const startReportTimeBtn = document.getElementById('startReportTimeBtn');
 const finishReportTimeBtn = document.getElementById('finishReportTimeBtn');
+const quickRejectBtn = document.getElementById('quickRejectBtn');
 const reportTimesList = document.getElementById('report-times-list');
 const occurrenceForm = document.getElementById('occurrence-form');
 const occurrenceType = document.getElementById('occurrenceType');
+const occurrenceTrailerPlate = document.getElementById('occurrenceTrailerPlate');
 const occurrenceDescription = document.getElementById('occurrenceDescription');
 const occurrenceList = document.getElementById('occurrence-list');
 const occurrencePhotoInput = document.getElementById('occurrencePhoto');
-const occurrenceAlerts = document.querySelectorAll('.occurrence-alert');
+const occurrenceAlertCard = document.getElementById('occurrenceAlertCard');
+const rejectedTrailerCard = document.getElementById('rejectedTrailerCard');
+const rejectedTrailerCardOccurrence = document.getElementById('rejectedTrailerCardOccurrence');
 const arrivalTimeInput = document.getElementById('arrivalTimeInput');
 const exitTimeInput = document.getElementById('exitTimeInput');
 const horsePhotoInput = document.getElementById('horsePhotoInput');
@@ -44,9 +48,12 @@ const trailerPhotoInput = document.getElementById('trailerPhotoInput');
 const dockBoard = document.getElementById('dockBoard');
 const exportCsvBtn = document.getElementById('exportCsvBtn');
 const exportPdfBtn = document.getElementById('exportPdfBtn');
+const exportAllExcelBtn = document.getElementById('exportAllExcelBtn');
+const exportAllPdfBtn = document.getElementById('exportAllPdfBtn');
 const logoutButton = document.getElementById('logout');
 const tvAutoRefresh = document.getElementById('tvAutoRefresh');
 const attachmentInput = document.getElementById('attachment-input');
+const roleHint = document.getElementById('role-hint');
 
 let token = localStorage.getItem('token') || '';
 let currentUser = JSON.parse(localStorage.getItem('user') || 'null');
@@ -211,6 +218,8 @@ dayFilter.addEventListener('change', async () => {
 
 exportCsvBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=csv`, '_blank'));
 exportPdfBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=pdf`, '_blank'));
+exportAllExcelBtn.addEventListener('click', () => window.open(`${API}/export-all?format=xls`, '_blank'));
+exportAllPdfBtn.addEventListener('click', () => window.open(`${API}/export-all?format=pdf`, '_blank'));
 tvAutoRefresh.addEventListener('change', setupTvRefresh);
 
 startReportTimeBtn.addEventListener('click', async () => {
@@ -227,14 +236,27 @@ finishReportTimeBtn.addEventListener('click', async () => {
   await sendOrQueue(`/records/${id}`, 'PATCH', { releasedAt: end });
 });
 
+quickRejectBtn.addEventListener('click', async () => {
+  const id = reportRecordId.value;
+  const rec = records.find((r) => r.id === id);
+  if (!rec) return alert('Selecione um registro para marcar a carreta recusada.');
+  await sendOrQueue('/incidents', 'POST', {
+    type: 'carreta recusada',
+    description: `Carreta recusada na doca ${rec.dock || '-'} (${rec.driverName})`,
+    trailerPlate: rec.trailerPlate || '',
+    severity: 'alta',
+  });
+});
+
 occurrenceForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const created = await sendOrQueue('/incidents', 'POST', {
     type: occurrenceType.value,
     description: occurrenceDescription.value.trim(),
+    trailerPlate: occurrenceTrailerPlate.value.trim().toUpperCase(),
     severity: 'media',
   });
-  const photo = occurrencePhotoInput.files?.[0];
+  const photo = occurrencePhotoInput.classList.contains('hidden') ? null : (occurrencePhotoInput.files?.[0] || null);
   if (created?.id && photo) {
     const dataUrl = await fileToDataUrl(photo);
     await sendOrQueue(`/incidents/${created.id}/photos`, 'POST', { fileName: photo.name, dataUrl });
@@ -291,11 +313,26 @@ function showApp() {
   appCard.classList.remove('hidden');
   const isAdmin = currentUser?.role === 'admin';
   sessionInfo.textContent = `${currentUser?.name || ''} (${isAdmin ? 'Administrador' : 'Conferente'})`;
+  roleHint.textContent = isAdmin
+    ? 'Perfil administrador: acesso completo (campos administrativos, exportação PDF e atalhos de gestão).'
+    : 'Perfil conferente: acesso operacional (lançamentos, horários e acompanhamento sem funções administrativas).';
+  roleHint.className = `role-hint ${isAdmin ? 'admin' : 'conferente'}`;
+
   for (const id of ['carrier', 'client', 'document', 'notes']) {
     const el = document.getElementById(id);
     el.disabled = !isAdmin;
     el.classList.toggle('hidden', !isAdmin);
   }
+
+  document.querySelectorAll('.admin-only').forEach((el) => {
+    if (isAdmin) {
+      el.classList.remove('hidden');
+      el.disabled = false;
+    } else {
+      el.classList.add('hidden');
+      el.disabled = true;
+    }
+  });
 }
 
 async function bootstrap() {
@@ -411,22 +448,40 @@ function renderOccurrences() {
   occurrenceList.innerHTML = occ.length
     ? occ.map((i) => {
       const photos = (i.photos || []).map((p) => `<a href="${p.url}" target="_blank">📷 ${p.fileName}</a>`).join(' · ') || 'Sem fotos';
-      return `<div class="list-item"><strong>${i.type}</strong> · ${new Date(i.createdAt).toLocaleString('pt-BR')}<br/>${i.description || 'Sem descrição'}<br/>${photos}</div>`;
+      const repeats = Number(i.repeatCount || 1);
+      const repeatTag = repeats > 1 ? ` · repetido ${repeats}x` : '';
+      const trailer = i.trailerPlate ? `<br/>Carreta: ${i.trailerPlate}` : '';
+      return `<div class="list-item"><strong>${i.type}</strong>${repeatTag} · ${new Date(i.createdAt).toLocaleString('pt-BR')}<br/>${i.description || 'Sem descrição'}${trailer}<br/>${photos}</div>`;
     }).join('')
     : '<div class="list-item">Sem ocorrências registradas.</div>';
 }
 
 function renderOccurrenceAlerts() {
   const latest = (incidents || [])[0];
-  occurrenceAlerts.forEach((box) => {
-    if (!latest) {
-      box.classList.add('hidden');
-      box.innerHTML = '';
-      return;
-    }
-    box.classList.remove('hidden');
-    box.innerHTML = `<strong>⚠ Ocorrência ativa:</strong> ${latest.type} · ${latest.description || 'Sem descrição'} · ${new Date(latest.createdAt).toLocaleString('pt-BR')}`;
-  });
+  const rejected = (incidents || []).filter((i) => String(i.type || '').toLowerCase() === 'carreta recusada');
+
+  if (!latest) {
+    occurrenceAlertCard.classList.add('hidden');
+    occurrenceAlertCard.innerHTML = '';
+  } else {
+    occurrenceAlertCard.classList.remove('hidden');
+    occurrenceAlertCard.innerHTML = `<strong>⚠ Ocorrência ativa:</strong> ${latest.type} · ${latest.description || 'Sem descrição'} · ${new Date(latest.createdAt).toLocaleString('pt-BR')}`;
+  }
+
+  if (!rejected.length) {
+    rejectedTrailerCard.classList.add('hidden');
+    rejectedTrailerCard.innerHTML = '';
+    rejectedTrailerCardOccurrence.classList.add('hidden');
+    rejectedTrailerCardOccurrence.innerHTML = '';
+  } else {
+    const lastRejected = rejected[0];
+    const repeats = rejected.reduce((acc, item) => acc + Number(item.repeatCount || 1), 0);
+    const text = `<strong>🚫 Carreta recusada:</strong> ${repeats} registro(s) consolidado(s). Última: ${lastRejected.trailerPlate || '-'} · ${lastRejected.description || 'Sem descrição'} · ${new Date(lastRejected.createdAt).toLocaleString('pt-BR')}`;
+    rejectedTrailerCard.classList.remove('hidden');
+    rejectedTrailerCard.innerHTML = text;
+    rejectedTrailerCardOccurrence.classList.remove('hidden');
+    rejectedTrailerCardOccurrence.innerHTML = text;
+  }
 }
 
 function renderDockBoard() {
@@ -434,6 +489,50 @@ function renderDockBoard() {
     const teams = d.equipes.map((e) => `${e.name} (${e.qty})`).join(', ');
     return `<div class="dock-card"><h4>${d.dock}</h4><div class="bar"><span style="width:${Math.min(100, d.total * 14)}%"></span></div><p>Fila: ${d.fila} · Sem movimento: ${d.semMovimento}</p><p>Equipes: ${teams || 'Sem equipe'}</p></div>`;
   }).join('') : '<div class="ok">Sem dados de docas.</div>';
+}
+
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const offset = d.getTimezoneOffset() * 60000;
+  return new Date(d.getTime() - offset).toISOString().slice(0, 16);
+}
+
+function recordDetailsHtml(r) {
+  const isAdmin = currentUser?.role === 'admin';
+  const locked = r.lockedForConferente ? 'disabled' : '';
+  return `
+    <div class="record-details-panel ${r.lockedForConferente ? 'locked' : ''}">
+      <h4>Detalhes do motorista</h4>
+      <div class="record-details-grid">
+        <label>Motorista<input data-field="driverName" value="${r.driverName || ''}" ${locked} /></label>
+        <label>Placa cavalo<input data-field="plate" value="${r.plate || ''}" ${locked} /></label>
+        <label>Placa carreta<input data-field="trailerPlate" value="${r.trailerPlate || ''}" ${locked} /></label>
+        <label>Doca<input data-field="dock" value="${r.dock || ''}" ${locked} /></label>
+        <label>Equipe<input data-field="team" value="${r.team || ''}" ${locked} /></label>
+        <label>Status
+          <select data-field="status" ${locked}>${statuses.map((st) => `<option ${st === r.status ? 'selected' : ''}>${st}</option>`).join('')}</select>
+        </label>
+        <label>Data operação<input type="date" data-field="operationDate" value="${r.operationDate || ''}" ${locked} /></label>
+        <label>NFs<input data-field="invoiceNumber" value="${r.invoiceNumber || ''}" ${locked} /></label>
+        <label>Lacres<input data-field="sealNumber" value="${r.sealNumber || ''}" ${locked} /></label>
+        <label>Início carga<input type="datetime-local" data-field="loadingStartedAt" value="${toLocalInput(r.loadingStartedAt)}" ${locked} /></label>
+        <label>Finalização<input type="datetime-local" data-field="releasedAt" value="${toLocalInput(r.releasedAt)}" ${locked} /></label>
+        <label>Chegada<input type="datetime-local" data-field="arrivalTime" value="${toLocalInput(r.arrivalTime)}" ${locked} /></label>
+        <label>Saída<input type="datetime-local" data-field="exitTime" value="${toLocalInput(r.exitTime)}" ${locked} /></label>
+        ${isAdmin ? `<label>Transportadora<input data-field="carrier" value="${r.carrier || ''}" /></label>` : ''}
+        ${isAdmin ? `<label>Cliente<input data-field="client" value="${r.client || ''}" /></label>` : ''}
+        ${isAdmin ? `<label>Documento<input data-field="document" value="${r.document || ''}" /></label>` : ''}
+        ${isAdmin ? `<label>Observações<textarea data-field="notes">${r.notes || ''}</textarea></label>` : ''}
+      </div>
+      <div class="actions">
+        <button class="mini save-details" data-id="${r.id}" ${locked}>Salvar edição</button>
+        <button class="mini secondary close-details" data-id="${r.id}">Fechar</button>
+      </div>
+      ${r.lockedForConferente ? '<small>Registro de admin: conferente não pode editar campos gerais.</small>' : ''}
+    </div>
+  `;
 }
 
 function renderRecords() {
@@ -444,8 +543,14 @@ function renderRecords() {
     const attachments = (r.attachments || []).map((a) => `<a href="${a.url}" target="_blank">${a.fileName}</a>`).join(' | ') || '-';
     const row = document.createElement('tr');
     row.className = 'record-row';
-    row.innerHTML = `<td>${r.operationDate}</td><td class="driver-cell"><div class="driver-main"><span class="${statusClass(r.status)}"></span>${r.driverName}</div><small class="driver-sub">NFs: ${r.invoiceNumber || '-'} · Lacres: ${r.sealNumber || '-'}</small></td><td>${r.plate}</td><td>${r.trailerPlate || '-'}</td><td>${r.dock}</td><td>${r.team || '-'}</td><td><select class="status" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>${statuses.map((s) => `<option ${s===r.status?'selected':''}>${s}</option>`).join('')}</select></td><td class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}<small>${attachments}</small></td>`;
+    row.innerHTML = `<td>${r.operationDate}</td><td class="driver-cell"><div class="driver-main toggle-details" data-id="${r.id}"><span class="${statusClass(r.status)}"></span>${r.driverName}</div><small class="driver-sub">NFs: ${r.invoiceNumber || '-'} · Lacres: ${r.sealNumber || '-'}</small></td><td>${r.plate}</td><td>${r.trailerPlate || '-'}</td><td>${r.dock}</td><td>${r.team || '-'}</td><td><select class="status" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>${statuses.map((s2) => `<option ${s2===r.status?'selected':''}>${s2}</option>`).join('')}</select></td><td class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}<small>${attachments}</small></td>`;
     recordsBody.appendChild(row);
+
+    const detailsRow = document.createElement('tr');
+    detailsRow.className = 'details-row';
+    detailsRow.dataset.id = r.id;
+    detailsRow.innerHTML = `<td colspan="8"><div class="details-wrap">${recordDetailsHtml(r)}</div></td>`;
+    recordsBody.appendChild(detailsRow);
 
     const card = document.createElement('article');
     card.className = 'mobile-item';
@@ -458,6 +563,29 @@ function renderRecords() {
   document.querySelectorAll('.history').forEach((el) => el.addEventListener('click', () => showHistory(el.dataset.id)));
   document.querySelectorAll('.attach').forEach((el) => el.addEventListener('click', () => { attachTargetId = el.dataset.id; attachmentInput.click(); }));
   document.querySelectorAll('.remove').forEach((el) => el.addEventListener('click', async () => { if (!confirm('Excluir?')) return; await sendOrQueue(`/records/${el.dataset.id}`, 'DELETE', {}); }));
+
+  document.querySelectorAll('.toggle-details').forEach((el) => el.addEventListener('click', () => {
+    const row = document.querySelector(`.details-row[data-id="${el.dataset.id}"]`);
+    if (row) row.classList.toggle('open');
+  }));
+  document.querySelectorAll('.close-details').forEach((el) => el.addEventListener('click', () => {
+    const row = document.querySelector(`.details-row[data-id="${el.dataset.id}"]`);
+    if (row) row.classList.remove('open');
+  }));
+  document.querySelectorAll('.save-details').forEach((btn) => btn.addEventListener('click', async () => {
+    const row = document.querySelector(`.details-row[data-id="${btn.dataset.id}"]`);
+    if (!row) return;
+    const payload = {};
+    row.querySelectorAll('[data-field]').forEach((field) => {
+      const key = field.dataset.field;
+      let val = field.value;
+      if (['plate', 'trailerPlate'].includes(key)) val = val.trim().toUpperCase();
+      if (['loadingStartedAt', 'releasedAt', 'arrivalTime', 'exitTime'].includes(key)) val = toIso(val);
+      payload[key] = val;
+    });
+    await sendOrQueue(`/records/${btn.dataset.id}`, 'PATCH', payload);
+    row.classList.remove('open');
+  }));
 }
 
 function render() {
