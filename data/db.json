@@ -33,5 +33,49 @@
       "createdAt": "2026-01-01T00:00:00.000Z"
     }
   ],
-  "records": []
+  "records": [],
+  "gateLogs": [],
+  "calls": [],
+  "messages": [],
+  "templates": [],
+  "incidents": [
+    {
+      "id": "00d8ded7-25db-4493-90f0-ee4a1d30acc0",
+      "type": "carreta recusada",
+      "description": "Carreta recusada na doca fgkjfgj (jhjfgjkfg)",
+      "trailerPlate": "FGKGFKFKJ",
+      "severity": "alta",
+      "createdAt": "2026-03-07T12:55:35.996Z",
+      "updatedAt": "2026-03-07T12:55:35.996Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "repeatCount": 1,
+      "photos": []
+    },
+    {
+      "id": "57525c37-c215-4c13-894c-d525524d436f",
+      "type": "carreta recusada",
+      "description": "",
+      "trailerPlate": "",
+      "severity": "media",
+      "createdAt": "2026-03-07T12:52:42.500Z",
+      "updatedAt": "2026-03-07T12:52:42.500Z",
+      "createdBy": "admin",
+      "status": "aberta",
+      "repeatCount": 1,
+      "photos": []
+    }
+  ],
+  "visitors": [],
+  "clients": [],
+  "carriers": [],
+  "settings": {
+    "docks": [],
+    "sla": {
+      "queueMin": 30,
+      "dockMin": 120,
+      "yardMin": 360
+    }
+  },
+  "exceptionActions": []
 }
