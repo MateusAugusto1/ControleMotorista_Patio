@@ -33,39 +33,133 @@
       "createdAt": "2026-01-01T00:00:00.000Z"
     }
   ],
-  "records": [],
+  "records": [
+    {
+      "id": "167781ad-b0c2-4c73-8195-68ef4b74f309",
+      "operationDate": "2026-03-07",
+      "driverName": "55",
+      "plate": "55",
+      "trailerPlate": "55",
+      "dock": "5",
+      "team": "erre · err · werf · rer",
+      "carrier": "rere",
+      "client": "rerere",
+      "document": "errererererer",
+      "invoiceNumber": "rerere",
+      "sealNumber": "erre",
+      "status": "Em carregamento",
+      "notes": "rerererr",
+      "createdBy": "admin",
+      "createdByRole": "admin",
+      "arrivalTime": "2026-03-07T17:39:00.000Z",
+      "loadingStartedAt": "2026-03-07T17:40:21.842Z",
+      "releasedAt": "2026-03-07T17:40:21.842Z",
+      "exitTime": null,
+      "checklist": {
+        "docOk": false,
+        "epiOk": false,
+        "nfOk": false,
+        "lacreOk": false,
+        "tipoCarga": ""
+      },
+      "delayReason": "",
+      "stageTimes": {
+        "triagemAt": null,
+        "dockAt": null,
+        "outAt": null
+      },
+      "attachments": [],
+      "history": [
+        {
+          "id": "08733be2-b793-4a8b-b5b4-938ef7749330",
+          "at": "2026-03-07T17:40:21.844Z",
+          "user": "admin",
+          "role": "admin",
+          "action": "updated",
+          "changes": [
+            {
+              "field": "loadingStartedAt",
+              "from": "2222-02-24T01:22:00.000Z",
+              "to": "2026-03-07T17:40:21.842Z"
+            },
+            {
+              "field": "releasedAt",
+              "from": null,
+              "to": "2026-03-07T17:40:21.842Z"
+            }
+          ]
+        },
+        {
+          "id": "8d41b01d-a505-45c7-a77d-3edfd6e2cb41",
+          "at": "2026-03-07T17:40:06.788Z",
+          "user": "admin",
+          "role": "admin",
+          "action": "updated",
+          "changes": [
+            {
+              "field": "loadingStartedAt",
+              "from": "2026-03-07T17:39:00.000Z",
+              "to": "2222-02-24T01:22:00.000Z"
+            }
+          ]
+        },
+        {
+          "id": "932cc5a3-bc9b-4f46-b1bf-833e38dd6826",
+          "at": "2026-03-07T17:39:28.814Z",
+          "user": "admin",
+          "role": "admin",
+          "action": "updated",
+          "changes": [
+            {
+              "field": "arrivalTime",
+              "from": "2026-03-07T17:39:14.435Z",
+              "to": "2026-03-07T17:39:00.000Z"
+            },
+            {
+              "field": "loadingStartedAt",
+              "from": "2026-03-07T17:39:14.435Z",
+              "to": "2026-03-07T17:39:00.000Z"
+            }
+          ]
+        },
+        {
+          "id": "2b6779b4-c29d-4d06-a5c4-fe0c2ca5ab87",
+          "at": "2026-03-07T17:39:14.436Z",
+          "user": "admin",
+          "role": "admin",
+          "action": "created",
+          "changes": [
+            {
+              "field": "driverName",
+              "to": "55"
+            },
+            {
+              "field": "plate",
+              "to": "55"
+            },
+            {
+              "field": "trailerPlate",
+              "to": "55"
+            },
+            {
+              "field": "dock",
+              "to": "5"
+            },
+            {
+              "field": "status",
+              "to": "Em carregamento"
+            }
+          ]
+        }
+      ],
+      "updatedAt": "2026-03-07T17:40:21.844Z"
+    }
+  ],
   "gateLogs": [],
   "calls": [],
   "messages": [],
   "templates": [],
-  "incidents": [
-    {
-      "id": "00d8ded7-25db-4493-90f0-ee4a1d30acc0",
-      "type": "carreta recusada",
-      "description": "Carreta recusada na doca fgkjfgj (jhjfgjkfg)",
-      "trailerPlate": "FGKGFKFKJ",
-      "severity": "alta",
-      "createdAt": "2026-03-07T12:55:35.996Z",
-      "updatedAt": "2026-03-07T12:55:35.996Z",
-      "createdBy": "admin",
-      "status": "aberta",
-      "repeatCount": 1,
-      "photos": []
-    },
-    {
-      "id": "57525c37-c215-4c13-894c-d525524d436f",
-      "type": "carreta recusada",
-      "description": "",
-      "trailerPlate": "",
-      "severity": "media",
-      "createdAt": "2026-03-07T12:52:42.500Z",
-      "updatedAt": "2026-03-07T12:52:42.500Z",
-      "createdBy": "admin",
-      "status": "aberta",
-      "repeatCount": 1,
-      "photos": []
-    }
-  ],
+  "incidents": [],
   "visitors": [],
   "clients": [],
   "carriers": [],

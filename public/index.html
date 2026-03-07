@@ -60,6 +60,7 @@
             <h2>Novo lançamento</h2>
             <form id="driver-form" class="grid">
               <input id="operationDate" type="date" required />
+              <input id="driverId" placeholder="ID de controle do motorista" required />
               <input id="driverName" placeholder="Motorista" required />
               <input id="plate" placeholder="Placa do cavalo" required />
               <input id="trailerPlate" placeholder="Placa da carreta" required />
@@ -86,6 +87,7 @@
 
           <section class="topic" id="topic-registros">
             <h2>Registros do dia</h2>
+            <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="registros"></select></div>
             <div class="toolbar">
               <input type="date" id="dayFilter" />
               <input type="search" id="search" placeholder="Buscar motorista, placa, doca, equipe" />
@@ -95,7 +97,7 @@
             <div id="dashboard" class="dashboard"></div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Data</th><th>Motorista</th><th>Cavalo</th><th>Carreta</th><th>Doca</th><th>Equipe</th><th>Status</th><th>Ações</th></tr></thead>
+                <thead><tr><th>Data</th><th>ID Motorista</th><th>Motorista</th><th>Cavalo</th><th>Carreta</th><th>Doca</th><th>Equipe</th><th>Status</th><th>Ações</th></tr></thead>
                 <tbody id="records-body"></tbody>
               </table>
             </div>
@@ -105,8 +107,7 @@
 
           <section class="topic" id="topic-relatorios">
             <h2>Relatórios estratégicos</h2>
-            <div id="occurrenceAlertCard" class="occurrence-alert hidden"></div>
-            <div id="rejectedTrailerCard" class="occurrence-alert hidden rejected"></div>
+            <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="relatorios"></select></div>
             <div id="reports" class="reports-grid"></div>
             <div class="report-editor">
               <h3>Lançar horários de carregamento</h3>
@@ -126,19 +127,21 @@
             </div>
             <div class="inline-form">
               <button id="exportCsvBtn" type="button">Exportar CSV (dia)</button>
+              <button id="exportXlsBtn" type="button" class="admin-only">Exportar Excel (dia)</button>
               <button id="exportPdfBtn" type="button" class="admin-only">Exportar PDF (dia)</button>
-              <button id="exportAllExcelBtn" type="button" class="admin-only">Exportar Excel (todos os dias)</button>
-              <button id="exportAllPdfBtn" type="button" class="admin-only">Exportar PDF (todos os dias)</button>
             </div>
           </section>
 
 
           <section class="topic" id="topic-ocorrencias">
             <h2>Tipos de ocorrência</h2>
+            <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="ocorrencias"></select></div>
             <div id="rejectedTrailerCardOccurrence" class="occurrence-alert hidden rejected"></div>
+            <div id="blockedTrailerCardOccurrence" class="occurrence-alert hidden"></div>
             <form id="occurrence-form" class="inline-form">
               <select id="occurrenceType">
                 <option value="carreta recusada">Carreta recusada</option>
+                <option value="carreta bloqueada">Carreta bloqueada</option>
                 <option value="atraso do motorista">Atraso do motorista</option>
                 <option value="documentação incompleta">Documentação incompleta</option>
                 <option value="veículo fora do padrão">Veículo fora do padrão</option>
@@ -154,7 +157,19 @@
 
           <section class="topic" id="topic-tv">
             <h2>Painel TV · Doca x Equipe</h2>
+            <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="tv"></select></div>
             <label><input type="checkbox" id="tvAutoRefresh" checked /> Atualização automática</label>
+
+            <div class="tv-chart-box">
+              <h3>Rendimento mês a mês (liberados / total)</h3>
+              <div id="monthPerformanceChart" class="tv-pie-wrap"></div>
+            </div>
+
+            <div class="tv-chart-box">
+              <h3 id="dayPerformanceTitle">Rendimento diário do mês selecionado</h3>
+              <div id="dayPerformanceChart" class="tv-bars"></div>
+            </div>
+
             <div id="dockBoard" class="dock-board"></div>
           </section>
         </section>

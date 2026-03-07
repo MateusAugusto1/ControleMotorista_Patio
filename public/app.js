@@ -13,6 +13,7 @@ const tabs = document.querySelectorAll('.tab');
 
 const navButtons = document.querySelectorAll('.nav-btn');
 const topics = document.querySelectorAll('.topic');
+const topicDriverSelects = document.querySelectorAll('.topic-driver-select');
 
 const operationDateInput = document.getElementById('operationDate');
 const dayFilter = document.getElementById('dayFilter');
@@ -38,18 +39,19 @@ const occurrenceTrailerPlate = document.getElementById('occurrenceTrailerPlate')
 const occurrenceDescription = document.getElementById('occurrenceDescription');
 const occurrenceList = document.getElementById('occurrence-list');
 const occurrencePhotoInput = document.getElementById('occurrencePhoto');
-const occurrenceAlertCard = document.getElementById('occurrenceAlertCard');
-const rejectedTrailerCard = document.getElementById('rejectedTrailerCard');
 const rejectedTrailerCardOccurrence = document.getElementById('rejectedTrailerCardOccurrence');
+const blockedTrailerCardOccurrence = document.getElementById('blockedTrailerCardOccurrence');
 const arrivalTimeInput = document.getElementById('arrivalTimeInput');
 const exitTimeInput = document.getElementById('exitTimeInput');
 const horsePhotoInput = document.getElementById('horsePhotoInput');
 const trailerPhotoInput = document.getElementById('trailerPhotoInput');
 const dockBoard = document.getElementById('dockBoard');
+const monthPerformanceChart = document.getElementById('monthPerformanceChart');
+const dayPerformanceChart = document.getElementById('dayPerformanceChart');
+const dayPerformanceTitle = document.getElementById('dayPerformanceTitle');
 const exportCsvBtn = document.getElementById('exportCsvBtn');
 const exportPdfBtn = document.getElementById('exportPdfBtn');
-const exportAllExcelBtn = document.getElementById('exportAllExcelBtn');
-const exportAllPdfBtn = document.getElementById('exportAllPdfBtn');
+const exportXlsBtn = document.getElementById('exportXlsBtn');
 const logoutButton = document.getElementById('logout');
 const tvAutoRefresh = document.getElementById('tvAutoRefresh');
 const attachmentInput = document.getElementById('attachment-input');
@@ -64,6 +66,10 @@ let docks = [];
 let eventsStream = null;
 let tvTimer = null;
 let attachTargetId = null;
+let selectedDriverKey = '';
+let driverCatalog = [];
+let allRecordsCache = [];
+let selectedMonthKey = '';
 
 const savedDate = localStorage.getItem(DATE_FILTER_KEY);
 const initialDate = /^\d{4}-\d{2}-\d{2}$/.test(savedDate || '') ? savedDate : today;
@@ -158,7 +164,8 @@ driverForm.addEventListener('submit', async (e) => {
   const trailerPhotoFile = trailerPhotoInput.files?.[0] || null;
   const payload = {
     operationDate: operationDateInput.value,
-    driverName: document.getElementById('driverName').value.trim(),
+    driverId: normalizeDriverId(document.getElementById('driverId').value),
+    driverName: normalizeDriverName(document.getElementById('driverName').value),
     plate: document.getElementById('plate').value.trim().toUpperCase(),
     trailerPlate: document.getElementById('trailerPlate').value.trim().toUpperCase(),
     dock: document.getElementById('dock').value.trim(),
@@ -173,6 +180,8 @@ driverForm.addEventListener('submit', async (e) => {
     exitTime: toIso(exitTimeInput.value),
     notes: document.getElementById('notes').value.trim(),
   };
+  const linkedName = driverNameById(payload.driverId);
+  if (linkedName) payload.driverName = linkedName;
   const created = await sendOrQueue('/records', 'POST', payload);
 
   if (created?.id) {
@@ -217,9 +226,8 @@ dayFilter.addEventListener('change', async () => {
 });
 
 exportCsvBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=csv`, '_blank'));
+exportXlsBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=xls`, '_blank'));
 exportPdfBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=pdf`, '_blank'));
-exportAllExcelBtn.addEventListener('click', () => window.open(`${API}/export-all?format=xls`, '_blank'));
-exportAllPdfBtn.addEventListener('click', () => window.open(`${API}/export-all?format=pdf`, '_blank'));
 tvAutoRefresh.addEventListener('change', setupTvRefresh);
 
 startReportTimeBtn.addEventListener('click', async () => {
@@ -232,8 +240,20 @@ startReportTimeBtn.addEventListener('click', async () => {
 finishReportTimeBtn.addEventListener('click', async () => {
   const id = reportRecordId.value;
   if (!id) return alert('Selecione um registro.');
+  const rec = records.find((r) => r.id === id);
+  if (!rec) return alert('Registro não encontrado para finalizar.');
+
   const end = toIso(reportLoadEnd.value) || new Date().toISOString();
-  await sendOrQueue(`/records/${id}`, 'PATCH', { releasedAt: end });
+  let start = rec.loadingStartedAt || toIso(reportLoadStart.value) || rec.arrivalTime || end;
+
+  if (new Date(end).getTime() < new Date(start).getTime()) {
+    start = end;
+  }
+
+  await sendOrQueue(`/records/${id}`, 'PATCH', {
+    loadingStartedAt: start,
+    releasedAt: end,
+  });
 });
 
 quickRejectBtn.addEventListener('click', async () => {
@@ -359,20 +379,99 @@ function setupTvRefresh() {
 async function loadAll() {
   const d = dayFilter.value || initialDate || today;
   localStorage.setItem(DATE_FILTER_KEY, d);
-  [records, reports, docks, incidents] = await Promise.all([
+  const [recordsOfDay, reportsData, docksData, incidentsData, allRecords] = await Promise.all([
     request(`/records?date=${d}`),
     request(`/reports?date=${d}`),
     request(`/docks?date=${d}`),
     request('/incidents'),
+    request('/records'),
   ]);
+  records = recordsOfDay;
+  reports = reportsData;
+  docks = docksData;
+  incidents = incidentsData;
+  allRecordsCache = allRecords;
+  rebuildDriverCatalog(allRecords);
   render();
 }
 
 async function loadExtrasOnly() {
   const d = dayFilter.value || initialDate || today;
   localStorage.setItem(DATE_FILTER_KEY, d);
-  [docks] = await Promise.all([request(`/docks?date=${d}`)]);
+  const [docksData, allRecords] = await Promise.all([
+    request(`/docks?date=${d}`),
+    request('/records'),
+  ]);
+  docks = docksData;
+  allRecordsCache = allRecords;
+  rebuildDriverCatalog(allRecords);
   renderDockBoard();
+  renderTvPerformance();
+}
+
+
+function normalizeDriverId(value) {
+  return String(value || '').trim().toUpperCase();
+}
+
+function normalizeDriverName(value) {
+  return String(value || '').trim();
+}
+
+function rebuildDriverCatalog(allRecords) {
+  const byId = new Map();
+  for (const record of allRecords || []) {
+    const id = normalizeDriverId(record.driverId);
+    const name = normalizeDriverName(record.driverName);
+    if (!id) continue;
+    if (!byId.has(id) || (name && !byId.get(id))) {
+      byId.set(id, name);
+    }
+  }
+  driverCatalog = Array.from(byId.entries())
+    .map(([id, driverName]) => ({ id, driverName }))
+    .sort((a, b) => a.id.localeCompare(b.id, 'pt-BR'));
+}
+
+function driverNameById(driverId) {
+  const normalized = normalizeDriverId(driverId);
+  if (!normalized) return '';
+  return driverCatalog.find((item) => item.id === normalized)?.driverName || '';
+}
+
+function driverKey(record) {
+  const id = normalizeDriverId(record?.driverId);
+  return id ? `id:${id}` : '';
+}
+
+function availableDrivers() {
+  return driverCatalog.map((item) => ({ key: `id:${item.id}`, id: item.id, driverName: item.driverName }));
+}
+
+function syncTopicDriverSelects() {
+  const options = availableDrivers();
+  const base = '<option value="">Todos os IDs</option>';
+  const html = base + options.map((opt) => `<option value="${opt.key}">${opt.id} · ${opt.driverName || 'Motorista sem nome'}</option>`).join('');
+
+  topicDriverSelects.forEach((select) => {
+    select.innerHTML = html;
+    select.value = options.some((opt) => opt.key === selectedDriverKey) ? selectedDriverKey : '';
+  });
+
+  if (!options.some((opt) => opt.key === selectedDriverKey)) selectedDriverKey = '';
+}
+
+function syncDriverNameById() {
+  const driverIdInput = document.getElementById('driverId');
+  const driverNameInput = document.getElementById('driverName');
+  if (!driverIdInput || !driverNameInput) return;
+
+  const normalized = normalizeDriverId(driverIdInput.value);
+  if (!normalized) return;
+  driverIdInput.value = normalized;
+
+  const linkedName = driverNameById(normalized);
+  if (linkedName) driverNameInput.value = linkedName;
 }
 
 function statusClass(s) { return s === 'Liberado' ? 'status-dot green' : s === 'Em carregamento' ? 'status-dot yellow' : 'status-dot red'; }
@@ -382,8 +481,9 @@ function visibleRecords() {
   const sf = statusFilter.value;
   const showRel = showReleasedCheckbox.checked;
   return records.filter((r) => {
-    const hay = `${r.driverName} ${r.plate} ${r.trailerPlate || ''} ${r.dock} ${r.team}`.toLowerCase();
-    return (!q || hay.includes(q)) && (sf === 'Todos' || r.status === sf) && (showRel || r.status !== 'Liberado');
+    const hay = `${r.driverId || ''} ${r.driverName} ${r.plate} ${r.trailerPlate || ''} ${r.dock} ${r.team}`.toLowerCase();
+    const byDriver = !selectedDriverKey || driverKey(r) === selectedDriverKey;
+    return byDriver && (!q || hay.includes(q)) && (sf === 'Todos' || r.status === sf) && (showRel || r.status !== 'Liberado');
   });
 }
 
@@ -392,6 +492,7 @@ async function editRecord(id) {
   if (!r) return;
   const isAdmin = currentUser?.role === 'admin';
   const payload = {
+    driverId: normalizeDriverId(prompt('ID de controle do motorista:', r.driverId || '')),
     driverName: prompt('Motorista:', r.driverName),
     plate: prompt('Placa do cavalo:', r.plate),
     trailerPlate: prompt('Placa da carreta:', r.trailerPlate || ''),
@@ -431,8 +532,9 @@ function renderReports() {
     <div class="stat"><strong>${reports.avgQueueToLoadMin} min</strong><span>Chegada até carga</span></div>
     <div class="stat"><strong>${reports.avgLoadDurationMin} min</strong><span>Duração média de carregamento</span></div>
   ` : '';
-  reportRecordId.innerHTML = `<option value="">Selecione a carreta</option>` + records.map((r) => `<option value="${r.id}">${r.driverName} · ${r.plate}/${r.trailerPlate || '-'}</option>`).join('');
-  const timingRows = records.map((r) => {
+  const reportRecords = selectedDriverKey ? records.filter((r) => driverKey(r) === selectedDriverKey) : records;
+  reportRecordId.innerHTML = `<option value="">Selecione a carreta</option>` + reportRecords.map((r) => `<option value="${r.id}">${r.driverId || '-'} · ${r.driverName} · ${r.plate}/${r.trailerPlate || '-'}</option>`).join('');
+  const timingRows = reportRecords.map((r) => {
     const start = r.loadingStartedAt ? new Date(r.loadingStartedAt).toLocaleString('pt-BR') : '-';
     const end = r.releasedAt ? new Date(r.releasedAt).toLocaleString('pt-BR') : '-';
     const duration = (r.loadingStartedAt && r.releasedAt)
@@ -457,30 +559,174 @@ function renderOccurrences() {
 }
 
 function renderOccurrenceAlerts() {
-  const latest = (incidents || [])[0];
   const rejected = (incidents || []).filter((i) => String(i.type || '').toLowerCase() === 'carreta recusada');
-
-  if (!latest) {
-    occurrenceAlertCard.classList.add('hidden');
-    occurrenceAlertCard.innerHTML = '';
-  } else {
-    occurrenceAlertCard.classList.remove('hidden');
-    occurrenceAlertCard.innerHTML = `<strong>⚠ Ocorrência ativa:</strong> ${latest.type} · ${latest.description || 'Sem descrição'} · ${new Date(latest.createdAt).toLocaleString('pt-BR')}`;
-  }
+  const blocked = (incidents || []).filter((i) => String(i.type || '').toLowerCase() === 'carreta bloqueada');
 
   if (!rejected.length) {
-    rejectedTrailerCard.classList.add('hidden');
-    rejectedTrailerCard.innerHTML = '';
     rejectedTrailerCardOccurrence.classList.add('hidden');
     rejectedTrailerCardOccurrence.innerHTML = '';
   } else {
     const lastRejected = rejected[0];
     const repeats = rejected.reduce((acc, item) => acc + Number(item.repeatCount || 1), 0);
     const text = `<strong>🚫 Carreta recusada:</strong> ${repeats} registro(s) consolidado(s). Última: ${lastRejected.trailerPlate || '-'} · ${lastRejected.description || 'Sem descrição'} · ${new Date(lastRejected.createdAt).toLocaleString('pt-BR')}`;
-    rejectedTrailerCard.classList.remove('hidden');
-    rejectedTrailerCard.innerHTML = text;
     rejectedTrailerCardOccurrence.classList.remove('hidden');
     rejectedTrailerCardOccurrence.innerHTML = text;
+  }
+
+  if (!blocked.length) {
+    blockedTrailerCardOccurrence.classList.add('hidden');
+    blockedTrailerCardOccurrence.innerHTML = '';
+  } else {
+    const lastBlocked = blocked[0];
+    const repeats = blocked.reduce((acc, item) => acc + Number(item.repeatCount || 1), 0);
+    const text = `<strong>⛔ Carreta bloqueada:</strong> ${repeats} registro(s) consolidado(s). Última: ${lastBlocked.trailerPlate || '-'} · ${lastBlocked.description || 'Sem descrição'} · ${new Date(lastBlocked.createdAt).toLocaleString('pt-BR')}`;
+    blockedTrailerCardOccurrence.classList.remove('hidden');
+    blockedTrailerCardOccurrence.innerHTML = text;
+  }
+}
+
+function monthlyPerformance(recordsList) {
+  const byMonth = {};
+  for (const rec of recordsList || []) {
+    const d = String(rec.operationDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    const month = d.slice(0, 7);
+    if (!byMonth[month]) byMonth[month] = { month, total: 0, released: 0 };
+    byMonth[month].total += 1;
+    if (rec.status === 'Liberado') byMonth[month].released += 1;
+  }
+  return Object.values(byMonth)
+    .map((m) => ({ ...m, rendimento: m.total ? Math.round((m.released / m.total) * 100) : 0 }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+}
+
+function dailyPerformance(recordsList, monthKey) {
+  const byDay = {};
+  for (const rec of recordsList || []) {
+    const d = String(rec.operationDate || '').slice(0, 10);
+    if (!d.startsWith(monthKey)) continue;
+    if (!byDay[d]) byDay[d] = { day: d, total: 0, released: 0 };
+    byDay[d].total += 1;
+    if (rec.status === 'Liberado') byDay[d].released += 1;
+  }
+  return Object.values(byDay)
+    .map((d) => ({ ...d, pending: Math.max(0, d.total - d.released), rendimento: d.total ? Math.round((d.released / d.total) * 100) : 0 }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+}
+
+function renderTvBars(container, items, onClick, activeKey) {
+  if (!container) return;
+  if (!items.length) {
+    container.innerHTML = '<div class="tv-empty">Sem dados para exibir gráfico.</div>';
+    return;
+  }
+
+  const maxValue = Math.max(...items.map((item) => item.total || 0), 1);
+  const guideSteps = 5;
+  const guides = Array.from({ length: guideSteps + 1 }, (_, idx) => Math.round((maxValue / guideSteps) * idx));
+
+  const rows = items.map((item) => {
+    const key = item.month || item.day;
+    const label = item.month
+      ? item.month.split('-').reverse().join('/')
+      : item.day.split('-').reverse().join('/');
+    const isActive = activeKey && activeKey === key;
+    const releasedWidth = Math.max(2, Math.round(((item.released || 0) / maxValue) * 100));
+    const pendingWidth = Math.max(2, Math.round(((item.pending || 0) / maxValue) * 100));
+
+    return `<button type="button" class="tv-hrow ${isActive ? 'active' : ''}" data-key="${key}"><span class="tv-hlabel">${label}</span><div class="tv-hbars"><div class="tv-hbar released" style="width:${releasedWidth}%" title="Liberados: ${item.released || 0}"></div><div class="tv-hbar pending" style="width:${pendingWidth}%" title="Pendentes: ${item.pending || 0}"></div></div><span class="tv-hvalue">${item.rendimento}%</span></button>`;
+  }).join('');
+
+  container.innerHTML = `<div class="tv-hchart"><div class="tv-hguides">${guides.map((value) => `<span>${value}</span>`).join('')}</div><div class="tv-hlegend"><span><i class="dot released"></i>Liberados</span><span><i class="dot pending"></i>Pendentes</span><span><i class="dot rendimento"></i>Rendimento</span></div>${rows}</div>`;
+
+  if (onClick) {
+    container.querySelectorAll('.tv-hrow').forEach((el) => {
+      el.addEventListener('click', () => onClick(el.dataset.key));
+    });
+  }
+}
+
+
+function monthColor(index) {
+  const palette = ['#b50918', '#ff7a00', '#f0b429', '#9bc53d', '#2ec4b6', '#2d9cdb', '#6f52c1', '#c147a3', '#ef476f', '#f9844a', '#4cc9f0', '#43aa8b'];
+  return palette[index % palette.length];
+}
+
+function polarToCartesian(cx, cy, r, angleRad) {
+  return {
+    x: cx + (r * Math.cos(angleRad)),
+    y: cy + (r * Math.sin(angleRad)),
+  };
+}
+
+function pieSlicePath(cx, cy, r, startAngle, endAngle) {
+  const start = polarToCartesian(cx, cy, r, startAngle);
+  const end = polarToCartesian(cx, cy, r, endAngle);
+  const largeArcFlag = endAngle - startAngle > Math.PI ? 1 : 0;
+  return `M ${cx} ${cy} L ${start.x} ${start.y} A ${r} ${r} 0 ${largeArcFlag} 1 ${end.x} ${end.y} Z`;
+}
+
+function renderMonthPie(container, items, activeKey, onSelect) {
+  if (!container) return;
+  if (!items.length) {
+    container.innerHTML = '<div class="tv-empty">Sem dados para exibir gráfico.</div>';
+    return;
+  }
+
+  const total = items.reduce((acc, item) => acc + item.total, 0) || 1;
+  const cx = 110;
+  const cy = 110;
+  const radius = 92;
+  let current = -Math.PI / 2;
+
+  const slices = items.map((item, idx) => {
+    const angle = ((item.total || 0) / total) * Math.PI * 2;
+    const start = current;
+    const end = current + angle;
+    current = end;
+    return {
+      ...item,
+      color: monthColor(idx),
+      path: pieSlicePath(cx, cy, radius, start, end),
+      share: Math.round(((item.total || 0) / total) * 100),
+      active: item.month === activeKey,
+    };
+  });
+
+  const svg = `<svg viewBox="0 0 220 220" class="tv-pie-svg" aria-label="Gráfico de pizza por mês">${slices.map((sli) => `<path class="tv-pie-slice ${sli.active ? 'active' : ''}" data-key="${sli.month}" d="${sli.path}" fill="${sli.color}"></path>`).join('')}</svg>`;
+  const legend = `<div class="tv-pie-legend">${slices.map((sli) => `<button type="button" class="tv-pie-item ${sli.active ? 'active' : ''}" data-key="${sli.month}"><span class="tv-pie-dot" style="background:${sli.color}"></span><span class="tv-pie-text">${sli.month.split('-').reverse().join('/')} · participação ${sli.share}% · rendimento ${sli.rendimento}%</span></button>`).join('')}</div>`;
+
+  container.innerHTML = `${svg}${legend}`;
+
+  container.querySelectorAll('[data-key]').forEach((el) => {
+    el.addEventListener('click', () => onSelect(el.dataset.key));
+  });
+}
+
+function renderTvPerformance() {
+  const monthData = monthlyPerformance(allRecordsCache);
+  if (!monthData.length) {
+    selectedMonthKey = '';
+    renderMonthPie(monthPerformanceChart, [], '', () => {});
+    renderTvBars(dayPerformanceChart, [], null, '');
+    if (dayPerformanceTitle) dayPerformanceTitle.textContent = 'Rendimento diário do mês selecionado';
+    return;
+  }
+
+  if (!selectedMonthKey || !monthData.some((m) => m.month === selectedMonthKey)) {
+    selectedMonthKey = monthData[monthData.length - 1].month;
+  }
+
+  renderMonthPie(monthPerformanceChart, monthData, selectedMonthKey, (month) => {
+    selectedMonthKey = month;
+    renderTvPerformance();
+  });
+
+  const days = dailyPerformance(allRecordsCache, selectedMonthKey);
+  renderTvBars(dayPerformanceChart, days, null, '');
+  if (dayPerformanceTitle) {
+    const [y, m] = selectedMonthKey.split('-');
+    dayPerformanceTitle.textContent = `Rendimento diário de ${m}/${y}`;
   }
 }
 
@@ -506,6 +752,7 @@ function recordDetailsHtml(r) {
     <div class="record-details-panel ${r.lockedForConferente ? 'locked' : ''}">
       <h4>Detalhes do motorista</h4>
       <div class="record-details-grid">
+        <label>ID motorista<input data-field="driverId" value="${r.driverId || ''}" ${locked} /></label>
         <label>Motorista<input data-field="driverName" value="${r.driverName || ''}" ${locked} /></label>
         <label>Placa cavalo<input data-field="plate" value="${r.plate || ''}" ${locked} /></label>
         <label>Placa carreta<input data-field="trailerPlate" value="${r.trailerPlate || ''}" ${locked} /></label>
@@ -543,18 +790,18 @@ function renderRecords() {
     const attachments = (r.attachments || []).map((a) => `<a href="${a.url}" target="_blank">${a.fileName}</a>`).join(' | ') || '-';
     const row = document.createElement('tr');
     row.className = 'record-row';
-    row.innerHTML = `<td>${r.operationDate}</td><td class="driver-cell"><div class="driver-main toggle-details" data-id="${r.id}"><span class="${statusClass(r.status)}"></span>${r.driverName}</div><small class="driver-sub">NFs: ${r.invoiceNumber || '-'} · Lacres: ${r.sealNumber || '-'}</small></td><td>${r.plate}</td><td>${r.trailerPlate || '-'}</td><td>${r.dock}</td><td>${r.team || '-'}</td><td><select class="status" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>${statuses.map((s2) => `<option ${s2===r.status?'selected':''}>${s2}</option>`).join('')}</select></td><td class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}<small>${attachments}</small></td>`;
+    row.innerHTML = `<td>${r.operationDate}</td><td>${r.driverId || '-'}</td><td class="driver-cell"><div class="driver-main toggle-details" data-id="${r.id}"><span class="${statusClass(r.status)}"></span>${r.driverName}</div><small class="driver-sub">NFs: ${r.invoiceNumber || '-'} · Lacres: ${r.sealNumber || '-'}</small></td><td>${r.plate}</td><td>${r.trailerPlate || '-'}</td><td>${r.dock}</td><td>${r.team || '-'}</td><td><select class="status" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>${statuses.map((s2) => `<option ${s2===r.status?'selected':''}>${s2}</option>`).join('')}</select></td><td class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}<small>${attachments}</small></td>`;
     recordsBody.appendChild(row);
 
     const detailsRow = document.createElement('tr');
     detailsRow.className = 'details-row';
     detailsRow.dataset.id = r.id;
-    detailsRow.innerHTML = `<td colspan="8"><div class="details-wrap">${recordDetailsHtml(r)}</div></td>`;
+    detailsRow.innerHTML = `<td colspan="9"><div class="details-wrap">${recordDetailsHtml(r)}</div></td>`;
     recordsBody.appendChild(detailsRow);
 
     const card = document.createElement('article');
     card.className = 'mobile-item';
-    card.innerHTML = `<h4><span class="${statusClass(r.status)}"></span>${r.driverName} · ${r.plate}</h4><p>Carreta: ${r.trailerPlate || '-'}</p><p>Doca: ${r.dock}</p><p>Equipe: ${r.team || '-'}</p><p>Status: ${r.status}</p><p>NFs: ${r.invoiceNumber || '-'}</p><p>Lacres: ${r.sealNumber || '-'}</p><div class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}</div>`;
+    card.innerHTML = `<h4><span class="${statusClass(r.status)}"></span>${r.driverName} · ${r.plate}</h4><p>ID motorista: ${r.driverId || '-'}</p><p>Carreta: ${r.trailerPlate || '-'}</p><p>Doca: ${r.dock}</p><p>Equipe: ${r.team || '-'}</p><p>Status: ${r.status}</p><p>NFs: ${r.invoiceNumber || '-'}</p><p>Lacres: ${r.sealNumber || '-'}</p><div class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}</div>`;
     mobileCards.appendChild(card);
   }
 
@@ -579,7 +826,7 @@ function renderRecords() {
     row.querySelectorAll('[data-field]').forEach((field) => {
       const key = field.dataset.field;
       let val = field.value;
-      if (['plate', 'trailerPlate'].includes(key)) val = val.trim().toUpperCase();
+      if (['driverId', 'plate', 'trailerPlate'].includes(key)) val = String(val).trim().toUpperCase();
       if (['loadingStartedAt', 'releasedAt', 'arrivalTime', 'exitTime'].includes(key)) val = toIso(val);
       payload[key] = val;
     });
@@ -589,13 +836,41 @@ function renderRecords() {
 }
 
 function render() {
+  syncTopicDriverSelects();
   renderDashboard();
   renderReports();
   renderDockBoard();
   renderRecords();
   renderOccurrences();
   renderOccurrenceAlerts();
+  renderTvPerformance();
 }
+
+
+const driverIdInput = document.getElementById('driverId');
+if (driverIdInput) {
+  driverIdInput.addEventListener('input', syncDriverNameById);
+  driverIdInput.addEventListener('blur', syncDriverNameById);
+}
+
+topicDriverSelects.forEach((select) => {
+  select.addEventListener('change', () => {
+    selectedDriverKey = select.value;
+    topicDriverSelects.forEach((other) => {
+      other.value = selectedDriverKey;
+    });
+
+    const selectedRecord = records.find((record) => driverKey(record) === selectedDriverKey);
+    if (selectedRecord) {
+      const driverIdInput = document.getElementById('driverId');
+      const driverNameInput = document.getElementById('driverName');
+      if (driverIdInput) driverIdInput.value = normalizeDriverId(selectedRecord.driverId || '');
+      if (driverNameInput) driverNameInput.value = driverNameById(selectedRecord.driverId) || selectedRecord.driverName || '';
+    }
+
+    render();
+  });
+});
 
 bootstrap();
 

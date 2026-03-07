@@ -48,6 +48,17 @@ function normDateTime(raw, fallback = null) {
   return parsed.toISOString();
 }
 
+function normDriverId(raw) {
+  return String(raw || '').trim().toUpperCase();
+}
+
+function linkedDriverNameById(records, driverId) {
+  const id = normDriverId(driverId);
+  if (!id) return '';
+  const hit = (records || []).find((r) => normDriverId(r.driverId) === id && String(r.driverName || '').trim());
+  return hit ? String(hit.driverName || '').trim() : '';
+}
+
 function normStatus(raw, fallback = 'Não liberado') {
   const v = String(raw || '').trim();
   if (statuses.includes(v)) return v;
@@ -205,6 +216,7 @@ function hydrateRecord(r) {
     dock: String(r.dock || r.destination || '').trim(),
     team: String(r.team || '').trim(),
     trailerPlate: String(r.trailerPlate || '').trim().toUpperCase(),
+    driverId: normDriverId(r.driverId),
     history: Array.isArray(r.history) ? r.history : [],
     attachments: Array.isArray(r.attachments) ? r.attachments : [],
     checklist: typeof r.checklist === 'object' && r.checklist ? r.checklist : { docOk: false, epiOk: false, nfOk: false, lacreOk: false, tipoCarga: '' },
@@ -223,6 +235,7 @@ function createRecord(input, user) {
   const rec = {
     id: crypto.randomUUID(),
     operationDate: normDate(input.operationDate),
+    driverId: normDriverId(input.driverId),
     driverName: String(input.driverName || '').trim(),
     plate: String(input.plate || '').trim().toUpperCase(),
     trailerPlate: String(input.trailerPlate || '').trim().toUpperCase(),
@@ -259,6 +272,7 @@ function createRecord(input, user) {
     updatedAt: t,
   };
   pushRecordHistory(rec, user, 'created', [
+    { field: 'driverId', to: rec.driverId },
     { field: 'driverName', to: rec.driverName },
     { field: 'plate', to: rec.plate },
     { field: 'trailerPlate', to: rec.trailerPlate },
@@ -279,6 +293,7 @@ function patchRecord(input, current, user) {
     }
   };
 
+  touch('driverId', normDriverId(input.driverId ?? next.driverId));
   touch('driverName', String(input.driverName ?? next.driverName).trim());
   touch('plate', String(input.plate ?? next.plate).trim().toUpperCase());
   touch('trailerPlate', String(input.trailerPlate ?? next.trailerPlate).trim().toUpperCase());
@@ -434,7 +449,7 @@ function calcDockBoard(records) {
 }
 
 function buildCsv(records) {
-  const headers = ['operationDate', 'driverName', 'plate', 'trailerPlate', 'dock', 'team', 'status', 'carrier', 'client', 'arrivalTime', 'loadingStartedAt', 'releasedAt', 'delayReason'];
+  const headers = ['operationDate', 'driverId', 'driverName', 'plate', 'trailerPlate', 'dock', 'team', 'status', 'carrier', 'client', 'arrivalTime', 'loadingStartedAt', 'releasedAt', 'delayReason'];
   const lines = [headers.join(',')];
   for (const r of records) {
     lines.push(headers.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','));
@@ -443,11 +458,12 @@ function buildCsv(records) {
 }
 
 function buildExcelLike(records) {
-  const headers = ['Data', 'Motorista', 'Placa Cavalo', 'Placa Carreta', 'Doca', 'Equipe', 'Status', 'Transportadora', 'Cliente', 'Chegada', 'Início Carga', 'Finalização', 'Saída'];
+  const headers = ['Data', 'ID Motorista', 'Motorista', 'Placa Cavalo', 'Placa Carreta', 'Doca', 'Equipe', 'Status', 'Transportadora', 'Cliente', 'Chegada', 'Início Carga', 'Finalização', 'Saída'];
   const lines = [headers.join('\t')];
   for (const r of records) {
     const row = [
       r.operationDate,
+      r.driverId,
       r.driverName,
       r.plate,
       r.trailerPlate,
@@ -584,8 +600,11 @@ const server = http.createServer(async (req, res) => {
     const validDate = requireValidOperationDate(body.operationDate);
     if (!validDate) return sendJson(res, 400, { error: 'Informe uma data válida no formato YYYY-MM-DD.' });
     body.operationDate = validDate;
+    body.driverId = normDriverId(body.driverId);
+    const linkedName = linkedDriverNameById(db.records, body.driverId);
+    if (linkedName) body.driverName = linkedName;
     const rec = createRecord(body, user);
-    if (!rec.driverName || !rec.plate || !rec.trailerPlate || !rec.dock) return sendJson(res, 400, { error: 'Preencha motorista, placa do cavalo, placa da carreta e doca.' });
+    if (!rec.driverId || !rec.driverName || !rec.plate || !rec.trailerPlate || !rec.dock) return sendJson(res, 400, { error: 'Preencha ID do motorista, motorista, placa do cavalo, placa da carreta e doca.' });
     if (roleOf(user) !== 'admin') {
       rec.carrier = '';
       rec.client = '';
@@ -603,6 +622,11 @@ const server = http.createServer(async (req, res) => {
     const i = db.records.findIndex((r) => r.id === recMatch[1]);
     if (i < 0) return sendJson(res, 404, { error: 'Registro não encontrado.' });
     const patchBody = await readBody(req);
+    if (Object.prototype.hasOwnProperty.call(patchBody, 'driverId')) {
+      patchBody.driverId = normDriverId(patchBody.driverId);
+      const linkedName = linkedDriverNameById(db.records, patchBody.driverId);
+      if (linkedName) patchBody.driverName = linkedName;
+    }
     const current = hydrateRecord(db.records[i]);
     if (roleOf(user) !== 'admin' && current.createdByRole === 'admin') {
       const allowedTimingFields = ['loadingStartedAt', 'releasedAt', 'arrivalTime', 'exitTime'];
@@ -906,13 +930,18 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="patio-${d}.csv"` });
       return res.end(csv);
     }
+    if (format === 'xls' || format === 'excel') {
+      const excel = buildExcelLike(list);
+      res.writeHead(200, { 'Content-Type': 'application/vnd.ms-excel; charset=utf-8', 'Content-Disposition': `attachment; filename="patio-${d}.xls"` });
+      return res.end(excel);
+    }
     if (format === 'pdf') {
       const text = `Relatório Pátio ${d}\nTotal: ${list.length}\nLiberados: ${list.filter((r)=>r.status==='Liberado').length}\nEm carregamento: ${list.filter((r)=>r.status==='Em carregamento').length}`;
       const pdf = buildSimplePdf(text);
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="patio-${d}.pdf"` });
       return res.end(pdf);
     }
-    return sendJson(res, 400, { error: 'Formato inválido. Use csv ou pdf.' });
+    return sendJson(res, 400, { error: 'Formato inválido. Use csv, xls ou pdf.' });
   }
 
   if (pathname === '/api/export-all' && req.method === 'GET') {
