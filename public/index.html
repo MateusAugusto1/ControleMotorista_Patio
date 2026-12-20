@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#b50918" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
 </head>
 <body>
@@ -19,70 +20,104 @@
     <section class="card" id="auth-card">
       <h2>Acesso</h2>
       <div class="tabs">
-        <button class="tab active" data-tab="login">Entrar</button>
-        <button class="tab" data-tab="register">Criar conta</button>
+        <button type="button" class="tab active" data-tab="login">Entrar</button>
+        <button type="button" class="tab" data-tab="register">Criar conta</button>
       </div>
       <form id="login-form" class="stack">
-        <select id="login-role" required>
-          <option value="admin">Administrador</option>
-          <option value="conferente">Conferente</option>
-        </select>
-        <input id="login-username" placeholder="Usuário" required />
-        <input id="login-password" type="password" placeholder="Senha" required />
+        <input id="login-username" placeholder="Usuário" autocomplete="username" autocapitalize="none" required />
+        <input id="login-password" type="password" placeholder="Senha" autocomplete="current-password" required />
         <button type="submit">Entrar</button>
       </form>
       <form id="register-form" class="stack hidden">
-        <input id="register-name" placeholder="Nome" required />
-        <input id="register-username" placeholder="Usuário" required />
-        <input id="register-password" type="password" placeholder="Senha (mín. 8)" required />
-        <select id="register-role"><option value="conferente">Conferente</option><option value="admin">Administrador</option></select>
-        <button type="submit">Criar conta</button>
+        <input id="register-name" placeholder="Nome" autocomplete="name" required />
+        <input id="register-username" placeholder="Usuário" autocomplete="username" autocapitalize="none" required />
+        <input id="register-password" type="password" placeholder="Senha (mín. 8)" autocomplete="new-password" minlength="8" required />
+        <button type="submit">Pedir acesso</button>
+        <p class="hint">O administrador precisa aprovar o cadastro antes do primeiro acesso.</p>
       </form>
-      <p id="auth-message" class="message"></p>
-      <p class="hint">Usuários iniciais: <strong>admin/admin123</strong>, <strong>conferente1/conf12345</strong>, <strong>conferente2/conf22345</strong>, <strong>conferente3/conf32345</strong>. Para novos acessos, é obrigatório cadastro com senha.</p>
+      <p id="auth-message" class="message" role="status"></p>
     </section>
 
     <section class="card hidden" id="app-card">
       <div class="app-shell">
         <aside class="sidebar">
           <h3>Menu</h3>
-          <button class="nav-btn active" data-topic="lancamentos">Lançamentos</button>
-          <button class="nav-btn" data-topic="registros">Registros</button>
-          <button class="nav-btn" data-topic="relatorios">Relatórios</button>
-          <button class="nav-btn" data-topic="tv">Painel TV</button>
-          <button class="nav-btn" data-topic="ocorrencias">Ocorrências</button>
-          <button id="logout" class="secondary logout">Sair</button>
+          <button type="button" class="nav-btn active" data-topic="lancamentos">Lançamentos</button>
+          <button type="button" class="nav-btn" data-topic="patio">Pátio agora</button>
+          <button type="button" class="nav-btn" data-topic="agenda">Agendamentos</button>
+          <button type="button" class="nav-btn" data-topic="registros">Registros</button>
+          <button type="button" class="nav-btn" data-topic="relatorios">Relatórios</button>
+          <button type="button" class="nav-btn" data-topic="tv">Painel TV</button>
+          <button type="button" class="nav-btn" data-topic="ocorrencias">Ocorrências</button>
+          <button type="button" class="nav-btn admin-only" data-topic="admin">Administração</button>
+          <button type="button" id="change-password" class="nav-btn logout">Trocar senha</button>
+          <button type="button" id="logout" class="secondary">Sair</button>
         </aside>
 
         <section class="content">
           <div id="role-hint" class="role-hint"></div>
+          <div id="offline-box" class="notice hidden" role="status"></div>
+          <div id="queue-box" class="notice hidden"></div>
           <section class="topic active" id="topic-lancamentos">
             <h2>Novo lançamento</h2>
+            <div id="checkin-box" class="notice hidden" role="status"></div>
             <form id="driver-form" class="grid">
               <input id="operationDate" type="date" required />
               <input id="driverId" placeholder="ID de controle do motorista" required />
               <input id="driverName" placeholder="Motorista" required />
-              <input id="plate" placeholder="Placa do cavalo" required />
-              <input id="trailerPlate" placeholder="Placa da carreta" required />
-              <input id="dock" placeholder="Doca" required />
+              <input id="plate" placeholder="Placa do cavalo" autocapitalize="characters" required />
+              <input id="trailerPlate" placeholder="Placa da carreta" autocapitalize="characters" required />
+              <input id="dock" placeholder="Doca" list="dock-options" required />
+              <datalist id="dock-options"></datalist>
+              <input id="capacityTons" placeholder="Capacidade do veículo (t)" inputmode="decimal" />
+              <label class="check"><input id="foreignPlate" type="checkbox" /> Placa estrangeira</label>
               <div class="team-members"><label>Equipe (4 pessoas - em linhas)</label><div class="team-grid"><input id="teamMember1" placeholder="Pessoa 1 da equipe" /><input id="teamMember2" placeholder="Pessoa 2 da equipe" /><input id="teamMember3" placeholder="Pessoa 3 da equipe" /><input id="teamMember4" placeholder="Pessoa 4 da equipe" /></div></div>
               <select id="status" required><option>Não liberado</option><option>Em carregamento</option><option>Liberado</option><option>Bloqueado</option></select>
-              <input id="carrier" placeholder="Transportadora (admin)" />
-              <input id="client" placeholder="Cliente (admin)" />
-              <input id="document" placeholder="NF/Ordem (admin)" />
-              <input id="invoiceNumber" placeholder="Notas fiscais (NFs)" />
+              <input id="blockReason" class="hidden" placeholder="Motivo do bloqueio" />
+              <input id="carrier" class="admin-only" placeholder="Transportadora (admin)" />
+              <input id="client" class="admin-only" placeholder="Cliente (admin)" />
+              <input id="document" class="admin-only" placeholder="NF/Ordem (admin)" />
+              <input id="invoiceNumber" placeholder="Notas fiscais (número ou chave de 44 dígitos)" />
               <input id="sealNumber" placeholder="Lacres" />
               <label class="field-label">Horário de chegada</label>
               <input id="arrivalTimeInput" type="datetime-local" />
-              <label class="field-label">Horário de saída</label>
-              <input id="exitTimeInput" type="datetime-local" />
+              <fieldset id="driver-checks" class="checks"><legend>Conferência</legend></fieldset>
               <label class="field-label">Foto cavalo</label>
               <input id="horsePhotoInput" type="file" accept="image/*" />
               <label class="field-label">Foto carreta</label>
               <input id="trailerPhotoInput" type="file" accept="image/*" />
-              <textarea id="notes" placeholder="Observações (admin)"></textarea>
+              <textarea id="notes" class="admin-only" placeholder="Observações (admin)"></textarea>
               <button type="submit">Registrar</button>
             </form>
+          </section>
+
+          <section class="topic" id="topic-patio">
+            <h2>Pátio agora</h2>
+            <div class="notice alerts-box hidden"></div>
+            <div id="yard-stats" class="dashboard"></div>
+            <div id="yard-docks" class="dock-strip"></div>
+            <div id="yard-board" class="yard-board"></div>
+          </section>
+
+          <section class="topic" id="topic-agenda">
+            <h2>Agendamentos</h2>
+            <div class="toolbar"><label>Dia <input type="date" id="agendaDay" /></label><span id="agenda-rule" class="hint"></span></div>
+            <form id="agenda-form" class="report-editor admin-only">
+              <h3>Novo agendamento</h3>
+              <div class="inline-form">
+                <label>Data e hora<input id="agenda-scheduledAt" type="datetime-local" required /></label>
+                <label>Placa do cavalo<input id="agenda-plate" autocapitalize="characters" required /></label>
+                <label>Placa da carreta<input id="agenda-trailerPlate" autocapitalize="characters" /></label>
+                <label>Doca<input id="agenda-dock" list="dock-options" /></label>
+                <label>ID do motorista<input id="agenda-driverId" /></label>
+                <label>Motorista<input id="agenda-driverName" /></label>
+                <label>Transportadora<input id="agenda-carrier" /></label>
+                <label>Cliente<input id="agenda-client" /></label>
+                <label class="check"><input id="agenda-foreignPlate" type="checkbox" /> Placa estrangeira</label>
+                <button type="submit">Agendar</button>
+              </div>
+            </form>
+            <div id="agenda-list" class="list"></div>
           </section>
 
           <section class="topic" id="topic-registros">
@@ -94,6 +129,7 @@
               <select id="statusFilter"><option value="Todos">Todos</option><option>Não liberado</option><option>Em carregamento</option><option>Liberado</option><option>Bloqueado</option></select>
               <label><input type="checkbox" id="showReleased" checked /> Mostrar liberados</label>
             </div>
+            <div class="notice alerts-box hidden"></div>
             <div id="dashboard" class="dashboard"></div>
             <div class="table-wrap">
               <table>
@@ -102,13 +138,16 @@
               </table>
             </div>
             <div id="mobile-cards" class="mobile-cards"></div>
-            <input id="attachment-input" type="file" class="hidden" />
+            <input id="attachment-input" type="file" accept=".pdf,.xml,image/*" class="hidden" />
           </section>
 
           <section class="topic" id="topic-relatorios">
-            <h2>Relatórios estratégicos</h2>
+            <h2>Relatórios estratégicos · <span class="day-label"></span></h2>
             <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="relatorios"></select></div>
             <div id="reports" class="reports-grid"></div>
+            <h3>Permanência, prazo legal e agenda</h3>
+            <div id="indicators" class="reports-grid"></div>
+            <p id="indicators-note" class="hint"></p>
             <div class="report-editor">
               <h3>Lançar horários de carregamento</h3>
               <div class="inline-form">
@@ -121,14 +160,12 @@
               </div>
             </div>
             <div id="report-times-list" class="list"></div>
-            <div class="report-editor admin-only" id="admin-tools-box">
-              <h3>Painel administrativo</h3>
-              <p>Somente admin: exportação PDF e ação rápida de carreta recusada.</p>
-            </div>
             <div class="inline-form">
               <button id="exportCsvBtn" type="button">Exportar CSV (dia)</button>
               <button id="exportXlsBtn" type="button" class="admin-only">Exportar Excel (dia)</button>
               <button id="exportPdfBtn" type="button" class="admin-only">Exportar PDF (dia)</button>
+              <button id="exportAllXlsBtn" type="button" class="secondary admin-only">Excel (todos os dias)</button>
+              <button id="exportAllPdfBtn" type="button" class="secondary admin-only">PDF resumo (todos os dias)</button>
             </div>
           </section>
 
@@ -156,12 +193,14 @@
           </section>
 
           <section class="topic" id="topic-tv">
-            <h2>Painel TV · Doca x Equipe</h2>
+            <h2>Painel TV · Doca x Equipe · <span class="day-label"></span></h2>
             <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="tv"></select></div>
             <label><input type="checkbox" id="tvAutoRefresh" checked /> Atualização automática</label>
+            <div class="notice alerts-box hidden"></div>
+            <div id="tv-calls" class="tv-calls hidden" aria-live="polite"></div>
 
             <div class="tv-chart-box">
-              <h3>Rendimento mês a mês (liberados / total)</h3>
+              <h3>Registros e rendimento por mês</h3>
               <div id="monthPerformanceChart" class="tv-pie-wrap"></div>
             </div>
 
@@ -172,11 +211,117 @@
 
             <div id="dockBoard" class="dock-board"></div>
           </section>
+
+          <section class="topic" id="topic-admin">
+            <h2>Administração</h2>
+            <div class="report-editor">
+              <h3>Usuários</h3>
+              <form id="user-form" class="inline-form">
+                <input id="user-name" placeholder="Nome" required />
+                <input id="user-username" placeholder="Usuário" autocapitalize="none" autocomplete="off" required />
+                <select id="user-role" aria-label="Perfil"><option value="conferente">Conferente</option><option value="admin">Administrador</option></select>
+                <button type="submit">Criar usuário</button>
+              </form>
+              <div id="users-list" class="list"></div>
+            </div>
+            <form id="sla-form" class="report-editor">
+              <h3>Limites de tempo para alertas (minutos)</h3>
+              <div class="inline-form">
+                <label>Na fila<input id="sla-queueMin" type="number" min="1" max="10080" required /></label>
+                <label>Em carregamento<input id="sla-dockMin" type="number" min="1" max="10080" required /></label>
+                <label>No pátio<input id="sla-yardMin" type="number" min="1" max="10080" required /></label>
+                <label>Liberado sem sair<input id="sla-exitMin" type="number" min="1" max="10080" required /></label>
+                <button type="submit">Salvar limites</button>
+              </div>
+            </form>
+            <form id="rules-form" class="report-editor">
+              <h3>Regras da operação</h3>
+              <div class="inline-form">
+                <label>Conferência incompleta<select id="rule-checklist"><option value="bloquear">Impede iniciar e liberar</option><option value="avisar">Só avisa</option></select></label>
+                <label>Tolerância de atraso (min)<input id="rule-toleranceMin" type="number" min="0" max="1440" required /></label>
+                <label>Não compareceu após (min)<input id="rule-noShowMin" type="number" min="0" max="1440" required /></label>
+                <button type="submit">Salvar regras</button>
+              </div>
+            </form>
+            <div class="report-editor">
+              <h3>Docas</h3>
+              <p class="hint">Sem docas cadastradas, o sistema aceita qualquer nome e conta uma vaga em cada. Com o cadastro, só valem as docas da lista.</p>
+              <form id="dock-form" class="inline-form">
+                <label>Nome<input id="dock-name" required /></label>
+                <label>Vagas<input id="dock-capacity" type="number" min="1" max="50" value="1" required /></label>
+                <label>Tempo máximo de carga (min)<input id="dock-maxDockMinutes" type="number" min="1" max="10080" value="120" required /></label>
+                <button type="submit">Cadastrar doca</button>
+              </form>
+              <div id="docks-list" class="list"></div>
+            </div>
+            <form id="rate-form" class="report-editor">
+              <h3>Estadia: valor por tonelada/hora</h3>
+              <p class="hint">Devida ao transportador contratado quando a carga passa de 5 horas da chegada (Lei 11.442/2007, art. 11). A ANTT publica o valor novo em abril; cada registro usa o valor da data em que chegou.</p>
+              <div id="rates-list" class="list"></div>
+              <div class="inline-form">
+                <label>Vale a partir de<input id="rate-since" type="date" required /></label>
+                <label>Valor (R$)<input id="rate-value" inputmode="decimal" required /></label>
+                <button type="submit">Adicionar valor</button>
+              </div>
+            </form>
+            <form id="company-form" class="report-editor">
+              <h3>Estabelecimento (sai no comprovante de chegada)</h3>
+              <div class="inline-form">
+                <label>Nome<input id="company-name" /></label>
+                <label>CNPJ<input id="company-document" /></label>
+                <label>Endereço<input id="company-address" /></label>
+                <button type="submit">Salvar</button>
+              </div>
+            </form>
+          </section>
         </section>
       </div>
     </section>
   </main>
 
+  <dialog id="record-dialog" aria-labelledby="record-title">
+    <form id="record-form" novalidate>
+      <h3 id="record-title"></h3>
+      <p id="record-note" class="hint"></p>
+      <div id="record-fields" class="record-details-grid"></div>
+      <p id="record-error" class="message" role="alert"></p>
+      <div class="actions"><button type="submit">Salvar</button><button type="button" id="record-cancel" class="secondary">Cancelar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="ask-dialog" class="narrow" aria-labelledby="ask-title">
+    <form id="ask-form" class="stack" novalidate>
+      <h3 id="ask-title"></h3>
+      <p id="ask-note" class="hint"></p>
+      <div id="ask-fields" class="stack"></div>
+      <p id="ask-error" class="message" role="alert"></p>
+      <div class="actions"><button type="submit" id="ask-submit"></button><button type="button" id="ask-cancel" class="secondary">Cancelar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="info-dialog" aria-labelledby="info-title">
+    <h3 id="info-title"></h3>
+    <div id="info-body"></div>
+    <div class="actions"><button type="button" id="info-close" class="secondary">Fechar</button></div>
+  </dialog>
+
+  <dialog id="password-dialog" class="narrow" aria-labelledby="password-title">
+    <form id="password-form" class="stack">
+      <h3 id="password-title">Trocar senha</h3>
+      <p id="password-intro" class="hint hidden">Sua senha atual é provisória ou conhecida. Crie uma senha só sua para continuar.</p>
+      <input id="password-current" type="password" placeholder="Senha atual" autocomplete="current-password" required />
+      <input id="password-next" type="password" placeholder="Nova senha (mín. 8)" autocomplete="new-password" minlength="8" required />
+      <input id="password-confirm" type="password" placeholder="Repita a nova senha" autocomplete="new-password" required />
+      <p id="password-error" class="message" role="alert"></p>
+      <div class="actions"><button type="submit">Salvar nova senha</button><button type="button" id="password-cancel" class="secondary">Cancelar</button></div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <script src="offline.js"></script>
+  <script src="rules.js"></script>
   <script src="app.js"></script>
+  <script src="yard.js"></script>
 </body>
 </html>

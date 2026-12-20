@@ -1,975 +1,814 @@
 const http = require('http');
-const fs = require('fs');
+const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
-const { URL } = require('url');
+const auth = require('./lib/auth');
+const { Store } = require('./lib/store');
+const { HttpError } = require('./lib/errors');
+const { nowIso, todayIso, addDays, normDate, isValidDate, zoned } = require('./lib/dates');
+const rec = require('./lib/records');
+const yard = require('./lib/yard');
+const appointments = require('./lib/appointments');
+const reports = require('./lib/reports');
+const exporter = require('./lib/export');
+const { createUploads } = require('./lib/uploads');
 
-const PORT = process.env.PORT || 4173;
-const JWT_SECRET = process.env.JWT_SECRET || 'troque-este-segredo-em-producao';
-const DB_PATH = path.join(__dirname, 'data', 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const UPLOAD_DIR = path.join(__dirname, 'uploads');
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const MB = 1024 * 1024;
+const UPLOAD_BODY = 12 * MB; // 8 MB de arquivo viram ~10,7 MB em base64
+const REPLAY_DAYS = 7;
+const MAX_PENDING_USERS = 50;
 
-const SLA_QUEUE_MIN = Number(process.env.SLA_QUEUE_MIN || 30);
-const SLA_DOCK_MIN = Number(process.env.SLA_DOCK_MIN || 120);
-const SLA_YARD_MIN = Number(process.env.SLA_YARD_MIN || 360);
+const DEFAULT_SLA = {
+  queueMin: Number(process.env.SLA_QUEUE_MIN) || 30,
+  dockMin: Number(process.env.SLA_DOCK_MIN) || 120,
+  yardMin: Number(process.env.SLA_YARD_MIN) || 360,
+  exitMin: Number(process.env.SLA_EXIT_MIN) || 60,
+};
 
-const clients = new Set();
-const statuses = ['Não liberado', 'Em carregamento', 'Liberado', 'Bloqueado'];
+// checklist: 'bloquear' impede a etapa enquanto faltar algo; 'avisar' só mostra o que falta.
+const DEFAULT_RULES = { checklist: 'bloquear', toleranceMin: 30, noShowMin: 60 };
 
-function nowIso() { return new Date().toISOString(); }
-function todayIso() {
-  const now = new Date();
-  const tz = now.getTimezoneOffset() * 60000;
-  return new Date(now.getTime() - tz).toISOString().slice(0, 10);
+// Valor por tonelada/hora do art. 11, § 5º, da Lei 11.442/2007, publicado pela ANTT a cada abril (Nota Técnica 4102/2026).
+const ANTT_RATES = [{ since: '2025-04-14', value: 2.41 }, { since: '2026-04-14', value: 2.5 }];
+
+const defaultSettings = () => ({ docks: [], sla: { ...DEFAULT_SLA }, rules: { ...DEFAULT_RULES }, detention: { rates: ANTT_RATES.map((r) => ({ ...r })) }, company: { name: '', document: '', address: '' } });
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+};
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+const lower = (text) => String(text || '').trim().toLowerCase();
+
+function seedDb() {
+  return {
+    users: [],
+    records: [],
+    gateLogs: [],
+    calls: [],
+    messages: [],
+    templates: [
+      { id: 'tpl-doca', title: 'Dirija-se à doca', text: 'Caminhão {{plate}}, dirija-se à doca {{dock}}.' },
+      { id: 'tpl-fila', title: 'Aguarde na fila', text: 'Caminhão {{plate}}, aguarde na fila de chamada.' },
+      { id: 'tpl-doc', title: 'Documento pendente', text: 'Documento pendente para cliente {{client}}. Favor regularizar.' },
+    ],
+    incidents: [],
+    visitors: [],
+    clients: [],
+    carriers: [],
+    appointments: [],
+    settings: defaultSettings(),
+    exceptionActions: [],
+    yardControl: true,
+  };
 }
-function normDate(raw, fallback = todayIso()) {
-  const v = String(raw || '').slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : fallback;
-}
 
-function isValidIsoDate(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
-}
-
-function requireValidOperationDate(raw) {
-  const value = String(raw || '').slice(0, 10);
-  if (!isValidIsoDate(value)) {
-    return null;
+/**
+ * Antes desta versão a saída quase nunca era registrada e podia ser só uma previsão. Para o pátio não
+ * começar cheio de veículos que já foram embora, os registros antigos sem saída ficam fora do controle.
+ */
+function startYardControl(db) {
+  const yesterday = addDays(todayIso(), -1);
+  for (const r of db.records) {
+    if (r.exitTime && new Date(r.exitTime) > new Date()) {
+      rec.pushHistory(r, { username: 'sistema', role: 'admin' }, 'updated', [{ field: 'exitTime', from: r.exitTime, to: null }]);
+      r.exitTime = null;
+    }
+    if (!r.exitTime && r.operationDate < yesterday) r.untracked = true;
   }
-  return value;
+  db.yardControl = true;
 }
 
-
-function normDateTime(raw, fallback = null) {
-  if (!raw) return fallback;
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return fallback;
-  return parsed.toISOString();
-}
-
-function normDriverId(raw) {
-  return String(raw || '').trim().toUpperCase();
-}
-
-function linkedDriverNameById(records, driverId) {
-  const id = normDriverId(driverId);
-  if (!id) return '';
-  const hit = (records || []).find((r) => normDriverId(r.driverId) === id && String(r.driverName || '').trim());
-  return hit ? String(hit.driverName || '').trim() : '';
-}
-
-function normStatus(raw, fallback = 'Não liberado') {
-  const v = String(raw || '').trim();
-  if (statuses.includes(v)) return v;
-  if (['Aguardando triagem', 'No pátio'].includes(v)) return 'Não liberado';
-  return fallback;
-}
-function roleOf(user) { return user?.role === 'admin' ? 'admin' : 'conferente'; }
-
-function hashPassword(password) {
-  return crypto.createHash('sha256').update(password).digest('hex');
-}
-function base64url(input) {
-  return Buffer.from(input).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-}
-function signJwt(payload) {
-  const head = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const body = base64url(JSON.stringify(payload));
-  const data = `${head}.${body}`;
-  const sig = crypto.createHmac('sha256', JWT_SECRET).update(data).digest('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  return `${data}.${sig}`;
-}
-function verifyJwt(token) {
-  if (!token) return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [h, p, s] = parts;
-  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${h}.${p}`).digest('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  if (sig !== s) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
-    if (parsed.exp && Date.now() > parsed.exp) return null;
-    return parsed;
-  } catch {
-    return null;
+/** Completa e normaliza bancos criados por versões anteriores. */
+function upgradeDb(db) {
+  for (const key of ['users', 'records', 'gateLogs', 'calls', 'messages', 'templates', 'incidents', 'visitors', 'clients', 'carriers', 'appointments', 'exceptionActions']) db[key] ||= [];
+  const defaults = defaultSettings();
+  db.settings = { ...defaults, ...db.settings };
+  for (const key of ['sla', 'rules', 'detention', 'company']) db.settings[key] = { ...defaults[key], ...db.settings[key] };
+  db.settings.docks = db.settings.docks.map((d) => ({ capacity: 1, blocked: false, blockedReason: '', ...d }));
+  db.replays ||= {};
+  db.records = db.records.map(rec.hydrateRecord);
+  if (!db.yardControl) startYardControl(db);
+  for (const user of db.users) {
+    user.role = user.role === 'admin' ? 'admin' : 'conferente';
+    if (auth.hasPublishedPassword(user)) user.mustChangePassword = true;
   }
-}
-
-function ensureInfra() {
-  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  if (!fs.existsSync(DB_PATH)) {
-    const initial = {
-      users: [
-        { id: 'seed-admin-id', name: 'Administrador', username: 'admin', passwordHash: hashPassword('admin123'), role: 'admin', createdAt: nowIso() },
-        { id: 'seed-conf-1', name: 'Conferente 1', username: 'conferente1', passwordHash: hashPassword('conf12345'), role: 'conferente', createdAt: nowIso() },
-        { id: 'seed-conf-2', name: 'Conferente 2', username: 'conferente2', passwordHash: hashPassword('conf22345'), role: 'conferente', createdAt: nowIso() },
-        { id: 'seed-conf-3', name: 'Conferente 3', username: 'conferente3', passwordHash: hashPassword('conf32345'), role: 'conferente', createdAt: nowIso() },
-      ],
-      records: [],
-      gateLogs: [],
-      calls: [],
-      messages: [],
-      templates: [
-        { id: 'tpl-doca', title: 'Dirija-se à doca', text: 'Caminhão {{plate}}, dirija-se à doca {{dock}}.' },
-        { id: 'tpl-fila', title: 'Aguarde na fila', text: 'Caminhão {{plate}}, aguarde na fila de chamada.' },
-        { id: 'tpl-doc', title: 'Documento pendente', text: 'Documento pendente para cliente {{client}}. Favor regularizar.' },
-      ],
-      incidents: [],
-      visitors: [],
-      clients: [{ id: crypto.randomUUID(), name: 'Cliente Exemplo' }],
-      carriers: [{ id: crypto.randomUUID(), name: 'Transportadora Exemplo' }],
-      settings: {
-        docks: [
-          { id: crypto.randomUUID(), name: 'Doca 1', priority: 1, maxDockMinutes: SLA_DOCK_MIN, shift: '1º turno' },
-          { id: crypto.randomUUID(), name: 'Doca 2', priority: 2, maxDockMinutes: SLA_DOCK_MIN, shift: '2º turno' },
-        ],
-        sla: { queueMin: SLA_QUEUE_MIN, dockMin: SLA_DOCK_MIN, yardMin: SLA_YARD_MIN },
-      },
-      exceptionActions: [],
-    };
-    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2));
-  }
-}
-function loadDb() {
-  ensureInfra();
-  const db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
-  db.records ||= [];
-  db.gateLogs ||= [];
-  db.calls ||= [];
-  db.messages ||= [];
-  db.templates ||= [];
-  db.incidents ||= [];
-  db.visitors ||= [];
-  db.clients ||= [];
-  db.carriers ||= [];
-  db.settings ||= { docks: [], sla: { queueMin: SLA_QUEUE_MIN, dockMin: SLA_DOCK_MIN, yardMin: SLA_YARD_MIN } };
-  db.settings.docks ||= [];
-  db.settings.sla ||= { queueMin: SLA_QUEUE_MIN, dockMin: SLA_DOCK_MIN, yardMin: SLA_YARD_MIN };
-  db.exceptionActions ||= [];
   return db;
 }
-function saveDb(db) { fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2)); }
 
-function sendJson(res, code, data) {
-  res.writeHead(code, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  });
-  res.end(JSON.stringify(data));
-}
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', (c) => {
-      body += c;
-      if (body.length > 20e6) {
-        reject(new Error('Payload muito grande'));
-        req.destroy();
-      }
-    });
-    req.on('end', () => {
-      try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('JSON inválido')); }
-    });
-    req.on('error', reject);
-  });
-}
-function getUser(req) {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  return verifyJwt(token);
-}
-function requireAdmin(user, res) {
-  if (roleOf(user) !== 'admin') {
-    sendJson(res, 403, { error: 'Somente administrador.' });
-    return false;
+async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN_PASSWORD }) {
+  const store = new Store(path.join(dataDir, 'db.json'), seedDb);
+  const db = upgradeDb(store.db);
+  const sessions = auth.createSessions(auth.loadSecret(dataDir));
+  const uploads = createUploads(uploadDir);
+  const streams = new Map();
+  const loginByUser = auth.createRateLimiter(8, 10 * 60 * 1000);
+  const loginByIp = auth.createRateLimiter(60, 10 * 60 * 1000);
+  const registerByIp = auth.createRateLimiter(10, 60 * 60 * 1000);
+  const dummyHash = await auth.hashPassword(crypto.randomUUID());
+
+  if (!db.users.some((u) => u.role === 'admin' && u.active !== false)) {
+    const password = adminPassword || crypto.randomBytes(9).toString('base64url');
+    let username = 'admin';
+    while (db.users.some((u) => u.username === username)) username += '1';
+    db.users.push({ id: crypto.randomUUID(), name: 'Administrador', username, passwordHash: await auth.hashPassword(password), role: 'admin', active: true, mustChangePassword: true, createdAt: nowIso() });
+    await store.save();
+    console.log(`\nAdministrador criado. Usuário: ${username}  Senha: ${adminPassword ? '(a definida em ADMIN_PASSWORD)' : password}\nA troca da senha é pedida no primeiro acesso.\n`);
   }
-  return true;
-}
 
-function broadcast(event, payload) {
-  for (const c of clients) {
-    c.write(`event: ${event}\n`);
-    c.write(`data: ${JSON.stringify(payload)}\n\n`);
+  // --- infraestrutura HTTP --------------------------------------------------
+
+  function send(res, status, data, headers = {}) {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...headers });
+    res.end(JSON.stringify(data));
   }
-}
 
-function pushRecordHistory(record, user, action, changes = []) {
-  record.history ||= [];
-  record.history.unshift({ id: crypto.randomUUID(), at: nowIso(), user: user.username, role: roleOf(user), action, changes });
-}
-
-function computeTurn(isoDate) {
-  const h = new Date(isoDate).getHours();
-  if (h >= 6 && h < 14) return 'Manhã';
-  if (h >= 14 && h < 22) return 'Tarde';
-  return 'Noite';
-}
-
-function hydrateRecord(r) {
-  return {
-    ...r,
-    operationDate: normDate(r.operationDate, String(r.arrivalTime || '').slice(0, 10) || todayIso()),
-    status: normStatus(r.status),
-    dock: String(r.dock || r.destination || '').trim(),
-    team: String(r.team || '').trim(),
-    trailerPlate: String(r.trailerPlate || '').trim().toUpperCase(),
-    driverId: normDriverId(r.driverId),
-    history: Array.isArray(r.history) ? r.history : [],
-    attachments: Array.isArray(r.attachments) ? r.attachments : [],
-    checklist: typeof r.checklist === 'object' && r.checklist ? r.checklist : { docOk: false, epiOk: false, nfOk: false, lacreOk: false, tipoCarga: '' },
-    delayReason: String(r.delayReason || '').trim(),
-    stageTimes: typeof r.stageTimes === 'object' && r.stageTimes ? r.stageTimes : { triagemAt: null, dockAt: null, outAt: null },
-    exitTime: normDateTime(r.exitTime, null),
-    invoiceNumber: String(r.invoiceNumber || '').trim(),
-    sealNumber: String(r.sealNumber || '').trim(),
-    createdByRole: r.createdByRole === 'admin' ? 'admin' : 'conferente',
-  };
-}
-
-function createRecord(input, user) {
-  const t = nowIso();
-  const status = normStatus(input.status);
-  const rec = {
-    id: crypto.randomUUID(),
-    operationDate: normDate(input.operationDate),
-    driverId: normDriverId(input.driverId),
-    driverName: String(input.driverName || '').trim(),
-    plate: String(input.plate || '').trim().toUpperCase(),
-    trailerPlate: String(input.trailerPlate || '').trim().toUpperCase(),
-    dock: String(input.dock || '').trim(),
-    team: String(input.team || '').trim(),
-    carrier: String(input.carrier || '').trim(),
-    client: String(input.client || '').trim(),
-    document: String(input.document || '').trim(),
-    invoiceNumber: String(input.invoiceNumber || '').trim(),
-    sealNumber: String(input.sealNumber || '').trim(),
-    status,
-    notes: String(input.notes || '').trim(),
-    createdBy: user.username,
-    createdByRole: roleOf(user),
-    arrivalTime: normDateTime(input.arrivalTime, t),
-    loadingStartedAt: normDateTime(input.loadingStartedAt, status === 'Em carregamento' ? t : null),
-    releasedAt: normDateTime(input.releasedAt, status === 'Liberado' ? t : null),
-    exitTime: normDateTime(input.exitTime, null),
-    checklist: {
-      docOk: Boolean(input.checklist?.docOk),
-      epiOk: Boolean(input.checklist?.epiOk),
-      nfOk: Boolean(input.checklist?.nfOk),
-      lacreOk: Boolean(input.checklist?.lacreOk),
-      tipoCarga: String(input.checklist?.tipoCarga || ''),
-    },
-    delayReason: String(input.delayReason || ''),
-    stageTimes: {
-      triagemAt: input.stageTimes?.triagemAt || null,
-      dockAt: input.stageTimes?.dockAt || null,
-      outAt: input.stageTimes?.outAt || null,
-    },
-    attachments: [],
-    history: [],
-    updatedAt: t,
-  };
-  pushRecordHistory(rec, user, 'created', [
-    { field: 'driverId', to: rec.driverId },
-    { field: 'driverName', to: rec.driverName },
-    { field: 'plate', to: rec.plate },
-    { field: 'trailerPlate', to: rec.trailerPlate },
-    { field: 'dock', to: rec.dock },
-    { field: 'status', to: rec.status },
-  ]);
-  return rec;
-}
-
-function patchRecord(input, current, user) {
-  const next = { ...current };
-  const changes = [];
-  const touch = (field, value) => {
-    const before = next[field];
-    if (String(before ?? '') !== String(value ?? '')) {
-      next[field] = value;
-      changes.push({ field, from: before, to: value });
-    }
-  };
-
-  touch('driverId', normDriverId(input.driverId ?? next.driverId));
-  touch('driverName', String(input.driverName ?? next.driverName).trim());
-  touch('plate', String(input.plate ?? next.plate).trim().toUpperCase());
-  touch('trailerPlate', String(input.trailerPlate ?? next.trailerPlate).trim().toUpperCase());
-  touch('dock', String(input.dock ?? next.dock).trim());
-  touch('team', String(input.team ?? next.team).trim());
-  touch('status', normStatus(input.status ?? next.status));
-  touch('operationDate', normDate(input.operationDate, next.operationDate));
-  touch('invoiceNumber', String(input.invoiceNumber ?? next.invoiceNumber).trim());
-  touch('sealNumber', String(input.sealNumber ?? next.sealNumber).trim());
-  touch('arrivalTime', normDateTime(input.arrivalTime, next.arrivalTime));
-  touch('loadingStartedAt', normDateTime(input.loadingStartedAt, next.loadingStartedAt));
-  touch('releasedAt', normDateTime(input.releasedAt, next.releasedAt));
-  touch('exitTime', normDateTime(input.exitTime, next.exitTime));
-
-  if (roleOf(user) === 'admin') {
-    touch('carrier', String(input.carrier ?? next.carrier).trim());
-    touch('client', String(input.client ?? next.client).trim());
-    touch('document', String(input.document ?? next.document).trim());
-    touch('notes', String(input.notes ?? next.notes).trim());
-    touch('delayReason', String(input.delayReason ?? next.delayReason).trim());
-    if (input.checklist) {
-      const checklist = {
-        docOk: Boolean(input.checklist.docOk ?? next.checklist?.docOk),
-        epiOk: Boolean(input.checklist.epiOk ?? next.checklist?.epiOk),
-        nfOk: Boolean(input.checklist.nfOk ?? next.checklist?.nfOk),
-        lacreOk: Boolean(input.checklist.lacreOk ?? next.checklist?.lacreOk),
-        tipoCarga: String((input.checklist.tipoCarga ?? next.checklist?.tipoCarga) || ''),
-      };
-      touch('checklist', checklist);
-    }
-    if (input.stageTimes) {
-      touch('stageTimes', {
-        triagemAt: input.stageTimes.triagemAt ?? next.stageTimes?.triagemAt ?? null,
-        dockAt: input.stageTimes.dockAt ?? next.stageTimes?.dockAt ?? null,
-        outAt: input.stageTimes.outAt ?? next.stageTimes?.outAt ?? null,
+  function readBody(req, limit) {
+    // Exigir JSON obriga o navegador a pedir permissão (CORS) em chamadas de outros sites: bloqueia CSRF.
+    if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'Envie os dados em JSON.');
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size <= limit) { chunks.push(chunk); return; }
+        chunks.length = 0;
+        reject(new HttpError(413, 'Envio grande demais.'));
       });
+      req.on('end', () => {
+        try {
+          const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+          if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('formato');
+          resolve(body);
+        } catch { reject(new HttpError(400, 'JSON inválido.')); }
+      });
+      req.on('error', reject);
+      req.on('close', () => reject(new HttpError(400, 'Envio interrompido.')));
+    });
+  }
+
+  const currentUser = (req) => sessions.resolve(auth.readSessionCookie(req), db.users);
+  const publicUser = (u) => ({ id: u.id, name: u.name, username: u.username, role: u.role, mustChangePassword: Boolean(u.mustChangePassword) });
+  // Atrás de proxy (TRUST_PROXY=1), o último endereço da lista é o que o próprio proxy acrescentou.
+  const clientIp = (req) => (process.env.TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim()) || req.socket.remoteAddress;
+
+  function broadcast(event, user) {
+    for (const res of streams.keys()) res.write(`event: ${event}\ndata: ${JSON.stringify({ by: user.username })}\n\n`);
+  }
+
+  function replayKey(ctx) {
+    const key = String(ctx.req.headers['idempotency-key'] || '');
+    return UUID.test(key) ? `${ctx.user.id}:${key}` : '';
+  }
+
+  /**
+   * Toda alteração passa por aqui. `change` é síncrona, então nenhuma outra requisição entra no meio,
+   * e a resposta só sai depois que os dados estão em disco. Se o celular reenviar a mesma ação
+   * (rede caiu antes da resposta), a chave de idempotência evita o lançamento duplicado.
+   */
+  async function commit(ctx, event, change) {
+    const key = replayKey(ctx);
+    const done = key && db.replays[key];
+    const result = done ? ok({ id: done.id, replayed: true }) : change();
+    if (key && !done) {
+      const oldest = Date.now() - REPLAY_DAYS * 86400000;
+      for (const k of Object.keys(db.replays)) if (db.replays[k].at < oldest) delete db.replays[k];
+      db.replays[key] = { id: result.data.id, at: Date.now() };
     }
+    await store.save();
+    if (event && !done) broadcast(event, ctx.user);
+    return result;
   }
 
-  if (next.status === 'Em carregamento' && !next.loadingStartedAt) next.loadingStartedAt = nowIso();
-  if (next.status === 'Liberado' && !next.releasedAt) next.releasedAt = nowIso();
+  const ok = (data) => ({ status: 200, data });
+  const created = (data) => ({ status: 201, data });
 
-  next.updatedAt = nowIso();
-  if (changes.length) pushRecordHistory(next, user, 'updated', changes);
-  return next;
-}
+  function find(list, id, notFound) {
+    const item = list.find((x) => x.id === id || x.aliases?.includes(id));
+    if (!item) throw new HttpError(404, notFound);
+    return item;
+  }
+  const findRecord = (id) => find(db.records, id, 'Registro não encontrado.');
 
-function saveAttachment(dataUrl, fileName) {
-  const m = String(dataUrl || '').match(/^data:(.+);base64,(.+)$/);
-  if (!m) throw new Error('Arquivo inválido.');
-  const mime = m[1];
-  const buf = Buffer.from(m[2], 'base64');
-  if (buf.length > 8 * 1024 * 1024) throw new Error('Arquivo > 8MB.');
-  const ext = (path.extname(fileName || '') || (mime.includes('pdf') ? '.pdf' : '.bin')).replace('.', '');
-  const base = path.basename(fileName || 'arquivo', path.extname(fileName || '')).replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 40) || 'arquivo';
-  const outName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${base}.${ext}`;
-  fs.writeFileSync(path.join(UPLOAD_DIR, outName), buf);
-  return { fileName: outName, url: `/uploads/${outName}`, mime, size: buf.length };
-}
+  /** Celular sem rede já gera o ID, para poder anexar fotos antes de sincronizar. */
+  function newId(list, wanted) {
+    if (wanted === undefined) return crypto.randomUUID();
+    if (!UUID.test(wanted)) throw new HttpError(400, 'Identificador inválido.');
+    if (list.some((x) => x.id === wanted || x.aliases?.includes(wanted))) throw new HttpError(409, 'Este lançamento já foi registrado.');
+    return wanted;
+  }
 
-function calcReports(records) {
-  const byTurn = { Manhã: 0, Tarde: 0, Noite: 0 };
-  const byCarrier = {};
-  const byDockShift = {};
-  const delayReasons = {};
-  let totalA = 0, countA = 0;
-  let totalB = 0, countB = 0;
+  const plate = (raw) => rec.cleanText('plate', raw).toUpperCase();
+  const positive = (raw, fallback) => (Number(raw) >= 1 && Number.isFinite(Number(raw)) ? Math.floor(Number(raw)) : fallback);
 
-  for (const r of records) {
-    byTurn[computeTurn(r.arrivalTime || nowIso())] += 1;
-    const car = r.carrier || 'Não informado';
-    byCarrier[car] = (byCarrier[car] || 0) + 1;
+  // --- rotas ----------------------------------------------------------------
 
-    const dock = r.dock || 'Sem doca';
-    const turn = computeTurn(r.arrivalTime || nowIso());
-    const key = `${dock} · ${turn}`;
-    if (!byDockShift[key]) byDockShift[key] = { key, total: 0, totalMin: 0 };
-    byDockShift[key].total += 1;
+  const routes = [];
+  /** access: 'public' | 'pending' (aceita quem ainda precisa trocar a senha) | 'user' | 'admin' */
+  function route(method, pattern, access, handler, limit = MB) {
+    const regex = new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[\\w-]+)')}$`);
+    routes.push({ method, regex, access, handler, limit });
+  }
 
-    if (r.loadingStartedAt && r.arrivalTime) {
-      const min = Math.max(0, Math.round((new Date(r.loadingStartedAt) - new Date(r.arrivalTime)) / 60000));
-      totalA += min; countA += 1;
+  route('GET', '/api/health', 'public', () => ok({ ok: true, now: nowIso() }));
+
+  // Conta e sessão
+
+  function cleanPassword(raw) {
+    const password = String(raw || '');
+    if (password.length < auth.MIN_PASSWORD) throw new HttpError(400, `A senha precisa de pelo menos ${auth.MIN_PASSWORD} caracteres.`);
+    if (password.length > 200) throw new HttpError(400, 'Senha longa demais.');
+    if (auth.isPublishedPassword(password)) throw new HttpError(400, 'Essa senha é pública. Escolha outra.');
+    return password;
+  }
+
+  async function buildUser(body) {
+    const name = rec.cleanText('nome', body.name);
+    const username = lower(body.username);
+    if (!name) throw new HttpError(400, 'Informe o nome.');
+    if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new HttpError(400, 'Usuário: de 3 a 40 letras sem acento, números, ponto, hífen ou sublinhado.');
+    const password = cleanPassword(body.password);
+    if (db.users.some((u) => u.username === username)) throw new HttpError(409, 'Usuário já existe.');
+    return { id: crypto.randomUUID(), name, username, passwordHash: await auth.hashPassword(password), role: body.role === 'admin' ? 'admin' : 'conferente', active: true, createdAt: nowIso() };
+  }
+
+  // O cálculo do hash leva um instante: confere de novo se o nome continua livre antes de gravar.
+  function addUser(user) {
+    if (db.users.some((u) => u.username === user.username)) throw new HttpError(409, 'Usuário já existe.');
+    db.users.push(user);
+  }
+
+  route('POST', '/api/register', 'public', async ({ req, body }) => {
+    const ip = clientIp(req);
+    if (registerByIp.blocked(ip) || db.users.filter((u) => u.pending).length >= MAX_PENDING_USERS) {
+      throw new HttpError(429, 'Muitos cadastros no momento. Fale com o administrador.');
     }
-    if (r.releasedAt && r.loadingStartedAt) {
-      const min = Math.max(0, Math.round((new Date(r.releasedAt) - new Date(r.loadingStartedAt)) / 60000));
-      totalB += min; countB += 1;
-      byDockShift[key].totalMin += min;
-    }
-
-    if (r.delayReason) delayReasons[r.delayReason] = (delayReasons[r.delayReason] || 0) + 1;
-  }
-
-  const productivity = Object.values(byDockShift)
-    .map((x) => ({ key: x.key, atendimentos: x.total, tempoMedioMin: x.total ? Math.round(x.totalMin / x.total) : 0 }))
-    .sort((a, b) => b.atendimentos - a.atendimentos);
-
-  const topDelay = Object.entries(delayReasons).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([reason, qty]) => ({ reason, qty }));
-
-  return {
-    byTurn,
-    byCarrier: Object.entries(byCarrier).sort((a, b) => b[1] - a[1]).map(([name, qty]) => ({ name, qty })),
-    avgQueueToLoadMin: countA ? Math.round(totalA / countA) : 0,
-    avgLoadDurationMin: countB ? Math.round(totalB / countB) : 0,
-    productivity,
-    topDelay,
-  };
-}
-
-function calcBottlenecks(records) {
-  const stages = { portaria: 0, fila: 0, docas: 0, conferencia: 0 };
-  for (const r of records) {
-    const queue = r.loadingStartedAt && r.arrivalTime ? (new Date(r.loadingStartedAt) - new Date(r.arrivalTime)) / 60000 : 0;
-    const dock = r.releasedAt && r.loadingStartedAt ? (new Date(r.releasedAt) - new Date(r.loadingStartedAt)) / 60000 : 0;
-    if (queue > 30) stages.fila += 1;
-    if (dock > 120) stages.docas += 1;
-    if (!r.checklist?.docOk || !r.checklist?.nfOk) stages.portaria += 1;
-    if (r.delayReason.toLowerCase().includes('confer')) stages.conferencia += 1;
-  }
-  return Object.entries(stages).sort((a, b) => b[1] - a[1]).map(([name, qty]) => ({ name, qty }));
-}
-
-function calcAlerts(records, slaCfg) {
-  const now = Date.now();
-  const items = [];
-  for (const r of records) {
-    if (r.status === 'Liberado') continue;
-    const queueMin = r.arrivalTime ? Math.floor((now - new Date(r.arrivalTime).getTime()) / 60000) : 0;
-    if (queueMin >= slaCfg.queueMin) items.push({ type: 'fila', recordId: r.id, message: `${r.driverName} > ${slaCfg.queueMin}min na fila`, waitingMin: queueMin });
-
-    if (r.loadingStartedAt) {
-      const dockMin = Math.floor((now - new Date(r.loadingStartedAt).getTime()) / 60000);
-      if (dockMin >= slaCfg.dockMin) items.push({ type: 'doca', recordId: r.id, message: `${r.driverName} > ${slaCfg.dockMin}min em doca`, waitingMin: dockMin });
-    }
-
-    const yardMin = r.arrivalTime ? Math.floor((now - new Date(r.arrivalTime).getTime()) / 60000) : 0;
-    if (yardMin >= slaCfg.yardMin) items.push({ type: 'patio', recordId: r.id, message: `${r.driverName} > ${slaCfg.yardMin}min no pátio`, waitingMin: yardMin });
-  }
-  return items.sort((a, b) => b.waitingMin - a.waitingMin);
-}
-
-function calcDockBoard(records) {
-  const map = {};
-  for (const r of records) {
-    const dock = r.dock || 'Sem doca';
-    if (!map[dock]) map[dock] = { dock, total: 0, semMovimento: 0, fila: 0, equipes: {} };
-    map[dock].total += 1;
-    if (r.status === 'Não liberado') map[dock].fila += 1;
-    if (!r.loadingStartedAt) map[dock].semMovimento += 1;
-    const t = r.team || 'Sem equipe';
-    map[dock].equipes[t] = (map[dock].equipes[t] || 0) + 1;
-  }
-  return Object.values(map).map((d) => ({ ...d, equipes: Object.entries(d.equipes).map(([name, qty]) => ({ name, qty })) }));
-}
-
-function buildCsv(records) {
-  const headers = ['operationDate', 'driverId', 'driverName', 'plate', 'trailerPlate', 'dock', 'team', 'status', 'carrier', 'client', 'arrivalTime', 'loadingStartedAt', 'releasedAt', 'delayReason'];
-  const lines = [headers.join(',')];
-  for (const r of records) {
-    lines.push(headers.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','));
-  }
-  return lines.join('\n');
-}
-
-function buildExcelLike(records) {
-  const headers = ['Data', 'ID Motorista', 'Motorista', 'Placa Cavalo', 'Placa Carreta', 'Doca', 'Equipe', 'Status', 'Transportadora', 'Cliente', 'Chegada', 'Início Carga', 'Finalização', 'Saída'];
-  const lines = [headers.join('\t')];
-  for (const r of records) {
-    const row = [
-      r.operationDate,
-      r.driverId,
-      r.driverName,
-      r.plate,
-      r.trailerPlate,
-      r.dock,
-      r.team,
-      r.status,
-      r.carrier,
-      r.client,
-      r.arrivalTime,
-      r.loadingStartedAt,
-      r.releasedAt,
-      r.exitTime,
-    ].map((v) => String(v ?? '').replace(/[\t\n\r]/g, ' '));
-    lines.push(row.join('\t'));
-  }
-  return lines.join('\n');
-}
-
-
-function buildSimplePdf(text) {
-  const safe = text.replace(/[()\\]/g, '');
-  const content = `BT /F1 10 Tf 40 780 Td (${safe.slice(0, 3000)}) Tj ET`;
-  const objects = [];
-  const addObj = (body) => { objects.push(body); return objects.length; };
-  const o1 = addObj('<< /Type /Catalog /Pages 2 0 R >>');
-  const o2 = addObj('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  const o3 = addObj('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>');
-  const o4 = addObj(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-  const o5 = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  let pdf = '%PDF-1.4\n';
-  const offsets = [0];
-  for (let i = 0; i < objects.length; i += 1) {
-    offsets.push(pdf.length);
-    pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
-  }
-  const xrefStart = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i < offsets.length; i += 1) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${o1} 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
-  return Buffer.from(pdf, 'binary');
-}
-
-function serveStatic(req, res, pathname) {
-  const safePath = pathname === '/' ? '/index.html' : pathname;
-  const filePath = path.join(PUBLIC_DIR, safePath);
-  if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('Forbidden'); return; }
-  fs.readFile(filePath, (err, content) => {
-    if (err) { res.writeHead(404); res.end('Not found'); return; }
-    const ext = path.extname(filePath);
-    const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.svg': 'image/svg+xml' };
-    res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain; charset=utf-8' });
-    res.end(content);
+    registerByIp.hit(ip);
+    const user = await buildUser({ ...body, role: 'conferente' });
+    addUser({ ...user, active: false, pending: true });
+    await store.save();
+    return created({ message: 'Cadastro enviado. Aguarde a aprovação do administrador.' });
   });
-}
-function serveUpload(pathname, res) {
-  const filePath = path.join(__dirname, pathname);
-  if (!filePath.startsWith(UPLOAD_DIR)) { res.writeHead(403); res.end('Forbidden'); return; }
-  fs.readFile(filePath, (err, content) => {
-    if (err) { res.writeHead(404); res.end('Not found'); return; }
-    const ext = path.extname(filePath).toLowerCase();
-    const types = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
-    res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
-    res.end(content);
+
+  route('POST', '/api/login', 'public', async ({ req, body }) => {
+    const username = lower(body.username);
+    const password = String(body.password || '');
+    if (!username || !password) throw new HttpError(400, 'Informe usuário e senha para acessar.');
+    const ip = clientIp(req);
+    const key = `${ip}|${username}`;
+    if (loginByUser.blocked(key) || loginByIp.blocked(ip)) throw new HttpError(429, 'Muitas tentativas. Aguarde 10 minutos e tente de novo.');
+    loginByUser.hit(key);
+
+    const user = db.users.find((u) => u.username === username);
+    // Calcula o hash mesmo sem usuário, para o tempo de resposta não revelar quem existe.
+    const valid = await auth.verifyPassword(password, user?.passwordHash || dummyHash);
+    if (!user || !valid) {
+      loginByIp.hit(ip);
+      throw new HttpError(401, 'Usuário ou senha incorretos.');
+    }
+    if (user.pending) throw new HttpError(403, 'Seu cadastro ainda aguarda a aprovação do administrador.');
+    if (user.active === false) throw new HttpError(403, 'Acesso desativado. Fale com o administrador.');
+    loginByUser.clear(key);
+
+    if (auth.isPublishedPassword(password)) user.mustChangePassword = true;
+    if (auth.isLegacyHash(user.passwordHash)) {
+      const old = user.passwordHash;
+      const upgraded = await auth.hashPassword(password);
+      if (user.passwordHash === old) user.passwordHash = upgraded;
+      await store.save();
+    }
+    return { ...ok({ user: publicUser(user) }), headers: { 'Set-Cookie': auth.sessionCookie(req, sessions.issue(user)) } };
   });
-}
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
-  const { pathname } = url;
+  route('POST', '/api/logout', 'public', ({ req }) => ({ ...ok({ ok: true }), headers: { 'Set-Cookie': auth.sessionCookie(req, '') } }));
+  route('GET', '/api/me', 'pending', ({ user }) => ok({ user: publicUser(user) }));
 
-  if (req.method === 'OPTIONS') return sendJson(res, 200, { ok: true });
-  if (pathname === '/api/health' && req.method === 'GET') return sendJson(res, 200, { ok: true, now: nowIso() });
+  route('POST', '/api/password', 'pending', async ({ req, user, body }) => {
+    const key = `senha|${user.id}`;
+    if (loginByUser.blocked(key)) throw new HttpError(429, 'Muitas tentativas. Aguarde 10 minutos e tente de novo.');
+    loginByUser.hit(key);
+    if (!await auth.verifyPassword(String(body.current || ''), user.passwordHash)) throw new HttpError(400, 'A senha atual não confere.');
+    if (body.next === body.current) throw new HttpError(400, 'A nova senha precisa ser diferente da atual.');
+    user.passwordHash = await auth.hashPassword(cleanPassword(body.next));
+    user.mustChangePassword = false;
+    user.tokenVersion = (user.tokenVersion || 0) + 1; // encerra as outras sessões
+    loginByUser.clear(key);
+    await store.save();
+    return { ...ok({ user: publicUser(user) }), headers: { 'Set-Cookie': auth.sessionCookie(req, sessions.issue(user)) } };
+  });
 
-  if (pathname === '/api/register' && req.method === 'POST') {
-    try {
-      const body = await readBody(req);
-      const db = loadDb();
-      const name = String(body.name || '').trim();
-      const username = String(body.username || '').trim().toLowerCase();
-      const password = String(body.password || '');
-      if (!name || !username || password.length < 8) return sendJson(res, 400, { error: 'Senha mínima de 8 caracteres.' });
-      if (db.users.some((u) => u.username === username)) return sendJson(res, 409, { error: 'Usuário já existe.' });
-      db.users.push({ id: crypto.randomUUID(), name, username, passwordHash: hashPassword(password), role: body.role === 'admin' ? 'admin' : 'conferente', createdAt: nowIso() });
-      saveDb(db);
-      return sendJson(res, 201, { message: 'Usuário criado.' });
-    } catch (error) { return sendJson(res, 400, { error: error.message }); }
-  }
+  // Atualização em tempo real
 
-  if (pathname === '/api/login' && req.method === 'POST') {
-    try {
-      const body = await readBody(req);
-      const db = loadDb();
-      const username = String(body.username || '').trim().toLowerCase();
-      const password = String(body.password || '');
-      if (!username || !password) return sendJson(res, 400, { error: 'Informe usuário e senha para acessar.' });
-      const u = db.users.find((x) => x.username === username);
-      if (!u || u.passwordHash !== hashPassword(password)) return sendJson(res, 401, { error: 'Credenciais inválidas.' });
-      const normalizedRole = u.role === 'admin' ? 'admin' : 'conferente';
-      const selectedRole = body.selectedRole === 'admin' ? 'admin' : 'conferente';
-      if (normalizedRole !== selectedRole) return sendJson(res, 403, { error: `Este usuário não pertence ao perfil ${selectedRole}.` });
-      const token = signJwt({ sub: u.id, username: u.username, name: u.name, role: normalizedRole, exp: Date.now() + 1000 * 60 * 60 * 12 });
-      return sendJson(res, 200, { token, user: { id: u.id, name: u.name, username: u.username, role: normalizedRole } });
-    } catch (error) { return sendJson(res, 400, { error: error.message }); }
-  }
-
-  if (pathname === '/api/events' && req.method === 'GET') {
-    const user = getUser(req) || verifyJwt(url.searchParams.get('token'));
-    if (!user) return sendJson(res, 401, { error: 'Não autorizado.' });
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'Access-Control-Allow-Origin': '*' });
+  route('GET', '/api/events', 'user', ({ req, res }) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SECURITY_HEADERS });
     res.write('retry: 3000\n\n');
-    clients.add(res);
-    req.on('close', () => clients.delete(res));
-    return;
+    streams.set(res, req);
+    res.on('close', () => streams.delete(res));
+  });
+  const heartbeat = setInterval(() => {
+    for (const [res, req] of streams) {
+      if (currentUser(req)) res.write(': ping\n\n'); // mantém o proxy aberto
+      else res.end(); // sessão vencida ou acesso desativado
+    }
+  }, 25000);
+  heartbeat.unref();
+
+  // Registros
+
+  const dayOf = (ctx, fallback = todayIso()) => normDate(ctx.url.searchParams.get('date'), fallback);
+  const recordsOf = (date) => db.records.filter((r) => r.operationDate === date);
+  const viewIncident = ({ aliases, ...i }) => ({ ...i, trailerPlate: String(i.trailerPlate || '').trim().toUpperCase(), repeatCount: Number(i.repeatCount || 1), photos: Array.isArray(i.photos) ? i.photos : [] });
+
+  function reportFor(list, user) {
+    const { byCarrier, topDelay, ...common } = reports.calcReports(list);
+    return rec.isAdmin(user) ? { ...common, byCarrier, topDelay } : common;
   }
 
-  const user = getUser(req);
-  if (pathname.startsWith('/api/') && !['/api/login', '/api/register', '/api/health'].includes(pathname) && !user) return sendJson(res, 401, { error: 'Não autorizado.' });
-
-  const db = loadDb();
-
-  // Records
-  if (pathname === '/api/records' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), '');
-    const list = db.records.map(hydrateRecord).map((r) => ({
-      ...r,
-      lockedForConferente: roleOf(user) !== 'admin' && r.createdByRole === 'admin',
-    }));
-    return sendJson(res, 200, d ? list.filter((r) => r.operationDate === d) : list);
-  }
-  if (pathname === '/api/records' && req.method === 'POST') {
-    const body = await readBody(req);
-    const validDate = requireValidOperationDate(body.operationDate);
-    if (!validDate) return sendJson(res, 400, { error: 'Informe uma data válida no formato YYYY-MM-DD.' });
-    body.operationDate = validDate;
-    body.driverId = normDriverId(body.driverId);
-    const linkedName = linkedDriverNameById(db.records, body.driverId);
-    if (linkedName) body.driverName = linkedName;
-    const rec = createRecord(body, user);
-    if (!rec.driverId || !rec.driverName || !rec.plate || !rec.trailerPlate || !rec.dock) return sendJson(res, 400, { error: 'Preencha ID do motorista, motorista, placa do cavalo, placa da carreta e doca.' });
-    if (roleOf(user) !== 'admin') {
-      rec.carrier = '';
-      rec.client = '';
-      rec.document = '';
-      rec.notes = '';
-      rec.delayReason = '';
-    }
-    db.records.unshift(rec);
-    saveDb(db);
-    broadcast('recordsUpdated', { by: user.username });
-    return sendJson(res, 201, hydrateRecord(rec));
-  }
-  const recMatch = pathname.match(/^\/api\/records\/([a-f0-9-]+)$/i);
-  if (recMatch && req.method === 'PATCH') {
-    const i = db.records.findIndex((r) => r.id === recMatch[1]);
-    if (i < 0) return sendJson(res, 404, { error: 'Registro não encontrado.' });
-    const patchBody = await readBody(req);
-    if (Object.prototype.hasOwnProperty.call(patchBody, 'driverId')) {
-      patchBody.driverId = normDriverId(patchBody.driverId);
-      const linkedName = linkedDriverNameById(db.records, patchBody.driverId);
-      if (linkedName) patchBody.driverName = linkedName;
-    }
-    const current = hydrateRecord(db.records[i]);
-    if (roleOf(user) !== 'admin' && current.createdByRole === 'admin') {
-      const allowedTimingFields = ['loadingStartedAt', 'releasedAt', 'arrivalTime', 'exitTime'];
-      const keys = Object.keys(patchBody || {});
-      const onlyTimingUpdate = keys.length > 0 && keys.every((k) => allowedTimingFields.includes(k));
-      if (!onlyTimingUpdate) {
-        return sendJson(res, 403, { error: 'Conferente não pode alterar lançamentos feitos por administrador.' });
-      }
-    }
-    if (Object.prototype.hasOwnProperty.call(patchBody, 'operationDate')) {
-      const validDate = requireValidOperationDate(patchBody.operationDate);
-      if (!validDate) return sendJson(res, 400, { error: 'Data inválida para atualização (use YYYY-MM-DD).' });
-      patchBody.operationDate = validDate;
-    }
-    const next = patchRecord(patchBody, current, user);
-    db.records[i] = next;
-    saveDb(db);
-    broadcast('recordsUpdated', { by: user.username });
-    return sendJson(res, 200, hydrateRecord(next));
-  }
-  if (recMatch && req.method === 'DELETE') {
-    if (!requireAdmin(user, res)) return;
-    const before = db.records.length;
-    db.records = db.records.filter((r) => r.id !== recMatch[1]);
-    if (db.records.length === before) return sendJson(res, 404, { error: 'Registro não encontrado.' });
-    saveDb(db);
-    broadcast('recordsUpdated', { by: user.username });
-    return sendJson(res, 200, { ok: true });
+  function indicatorsFor(list, scheduled, user) {
+    const indicators = reports.calcIndicators(db, list, scheduled);
+    if (!rec.isAdmin(user)) delete indicators.detention.value;
+    return indicators;
   }
 
-  const histMatch = pathname.match(/^\/api\/records\/([a-f0-9-]+)\/history$/i);
-  if (histMatch && req.method === 'GET') {
-    const rec = db.records.map(hydrateRecord).find((r) => r.id === histMatch[1]);
-    return rec ? sendJson(res, 200, rec.history || []) : sendJson(res, 404, { error: 'Registro não encontrado.' });
-  }
-  const attMatch = pathname.match(/^\/api\/records\/([a-f0-9-]+)\/attachments$/i);
-  if (attMatch && req.method === 'POST') {
-    const i = db.records.findIndex((r) => r.id === attMatch[1]);
-    if (i < 0) return sendJson(res, 404, { error: 'Registro não encontrado.' });
-    const record = hydrateRecord(db.records[i]);
-    if (roleOf(user) !== 'admin' && record.createdByRole === 'admin') {
-      return sendJson(res, 403, { error: 'Conferente não pode alterar lançamento feito por administrador.' });
+  /** Tudo que a tela precisa em uma única chamada, já filtrado no servidor. */
+  route('GET', '/api/overview', 'user', (ctx) => {
+    const { user, url } = ctx;
+    const { settings } = db;
+    const view = (r) => rec.viewRecord(r, user, db);
+    const date = dayOf(ctx);
+    const today = todayIso();
+    const driverId = rec.normDriverId(url.searchParams.get('driverId'));
+    const pool = driverId ? db.records.filter((r) => r.driverId === driverId) : db.records;
+    const list = pool.filter((r) => r.operationDate === date);
+    const trailers = new Set(pool.map((r) => r.trailerPlate));
+    const incidents = driverId ? db.incidents.filter((i) => i.trailerPlate && trailers.has(i.trailerPlate)) : db.incidents;
+    const scheduled = appointments.onDate(db, date);
+    const drivers = new Map();
+    for (const r of db.records) if (r.driverId && !drivers.get(r.driverId)) drivers.set(r.driverId, r.driverName);
+    return ok({
+      date,
+      today,
+      generatedAt: nowIso(),
+      records: list.map(view),
+      yard: yard.board(db, view),
+      appointments: scheduled.map((a) => appointments.viewAppointment(a, db, user)),
+      indicators: indicatorsFor(list, scheduled, user),
+      rules: { ...settings.rules, docks: settings.docks.map((d) => d.name) },
+      reports: reportFor(list, user),
+      docks: reports.calcDockBoard(list),
+      incidents: incidents.slice(0, 200).map(viewIncident),
+      // Alerta é do que está no pátio agora, seja qual for o dia em que chegou.
+      alerts: date === today ? reports.calcAlerts(pool, settings) : [],
+      performance: reports.calcPerformance(pool, url.searchParams.get('month')),
+      drivers: [...drivers].map(([id, driverName]) => ({ id, driverName })).sort((a, b) => a.id.localeCompare(b.id, 'pt-BR', { numeric: true })),
+    });
+  });
+
+  route('GET', '/api/records', 'user', (ctx) => {
+    const date = dayOf(ctx, '');
+    return ok((date ? recordsOf(date) : db.records).map((r) => rec.viewRecord(r, ctx.user, db)));
+  });
+  route('POST', '/api/records', 'user', (ctx) => commit(ctx, 'recordsUpdated', () => {
+    const record = rec.createRecord(db, { ...ctx.body, id: newId(db.records, ctx.body.id) }, ctx.user);
+    db.records.unshift(record);
+    return created(rec.viewRecord(record, ctx.user, db));
+  }));
+  route('PATCH', '/api/records/:id', 'user', (ctx) => commit(ctx, 'recordsUpdated', () => {
+    const current = findRecord(ctx.params.id);
+    const next = rec.patchRecord(db, current, ctx.body, ctx.user);
+    db.records[db.records.indexOf(current)] = next;
+    return ok(rec.viewRecord(next, ctx.user, db));
+  }));
+  route('DELETE', '/api/records/:id', 'admin', async (ctx) => {
+    let files = [];
+    const result = await commit(ctx, 'recordsUpdated', () => {
+      const record = findRecord(ctx.params.id);
+      db.records.splice(db.records.indexOf(record), 1);
+      const appointment = db.appointments.find((a) => a.recordId === record.id);
+      if (appointment) Object.assign(appointment, { status: appointments.OPEN, recordId: null, arrivedAt: null });
+      files = record.attachments;
+      return ok({ id: record.id });
+    });
+    await uploads.remove(files);
+    return result;
+  });
+  route('GET', '/api/records/:id/history', 'user', ({ params, user }) => ok(rec.viewHistory(findRecord(params.id), user)));
+
+  route('GET', '/api/records/:id/receipt', 'user', ({ params, user }) => {
+    const record = findRecord(params.id);
+    const view = { ...rec.viewRecord(record, user, db), history: record.history };
+    return download(exporter.buildReceipt(view, db.settings.company, user), 'application/pdf', `comprovante-${record.plate.replace(/[^A-Z0-9]/g, '')}-${record.operationDate}.pdf`);
+  });
+
+  // Agendamentos
+
+  const viewAppointment = (a, user) => appointments.viewAppointment(a, db, user);
+  route('GET', '/api/appointments', 'user', (ctx) => ok(appointments.onDate(db, dayOf(ctx)).map((a) => viewAppointment(a, ctx.user))));
+  route('POST', '/api/appointments', 'admin', (ctx) => commit(ctx, 'appointmentsUpdated', () => {
+    const appointment = appointments.createAppointment(db, newId(db.appointments, ctx.body.id), ctx.body, ctx.user);
+    db.appointments.push(appointment);
+    return created(viewAppointment(appointment, ctx.user));
+  }));
+  route('PATCH', '/api/appointments/:id', 'admin', (ctx) => commit(ctx, 'appointmentsUpdated', () => {
+    const current = find(db.appointments, ctx.params.id, 'Agendamento não encontrado.');
+    const next = appointments.changeAppointment(db, current, ctx.body, ctx.user);
+    db.appointments[db.appointments.indexOf(current)] = next;
+    return ok(viewAppointment(next, ctx.user));
+  }));
+
+  /** Grava o arquivo e só então vincula ao item; se o vínculo falhar, não sobra arquivo solto. */
+  async function attach(ctx, event, target, link) {
+    target();
+    if (db.replays[replayKey(ctx)]) return commit(ctx, event);
+    const file = await uploads.save(ctx.body.dataUrl, ctx.body.fileName);
+    let linked = false;
+    try {
+      return await commit(ctx, event, () => {
+        const item = { id: crypto.randomUUID(), ...file, uploadedBy: ctx.user.username, uploadedAt: nowIso() };
+        link(target(), item); // busca de novo: o item pode ter sido excluído durante o envio
+        linked = true;
+        return created(item);
+      });
+    } finally {
+      if (!linked) await uploads.remove([file]);
     }
-    const body = await readBody(req);
-    const file = saveAttachment(body.dataUrl, body.fileName || 'anexo');
-    const rec = record;
-    rec.attachments.unshift({ id: crypto.randomUUID(), ...file, uploadedBy: user.username, uploadedAt: nowIso() });
-    pushRecordHistory(rec, user, 'attachment_uploaded', [{ field: 'attachment', to: file.fileName }]);
-    rec.updatedAt = nowIso();
-    db.records[i] = rec;
-    saveDb(db);
-    broadcast('recordsUpdated', { by: user.username });
-    return sendJson(res, 201, rec.attachments[0]);
   }
+
+  route('POST', '/api/records/:id/attachments', 'user', (ctx) => attach(ctx, 'recordsUpdated', () => {
+    const record = findRecord(ctx.params.id);
+    if (!rec.isAdmin(ctx.user) && record.createdByRole === 'admin') throw new HttpError(403, 'Conferente não pode alterar lançamento feito por administrador.');
+    return record;
+  }, (record, item) => {
+    record.attachments.unshift(item);
+    record.updatedAt = nowIso();
+    rec.pushHistory(record, ctx.user, 'attachment_uploaded', [{ field: 'attachment', to: item.fileName }]);
+  }), UPLOAD_BODY);
 
   // Portaria
-  if (pathname === '/api/gate-logs' && req.method === 'GET') {
-    const date = normDate(url.searchParams.get('date'), todayIso());
-    return sendJson(res, 200, db.gateLogs.filter((g) => normDate(g.date, g.entryAt?.slice(0, 10) || todayIso()) === date));
+
+  function cleanExit(raw, fallback) {
+    if (raw === undefined) return fallback;
+    if (!raw) return null;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) throw new HttpError(400, 'Horário de saída inválido.');
+    return d.toISOString();
   }
-  if (pathname === '/api/gate-logs' && req.method === 'POST') {
-    const body = await readBody(req);
-    const log = {
-      id: crypto.randomUUID(),
-      date: normDate(body.date),
-      truckOrder: Number(body.truckOrder || db.gateLogs.length + 1),
-      plate: String(body.plate || '').trim().toUpperCase(),
-      driverName: String(body.driverName || '').trim(),
-      responsible: String(body.responsible || user.username).trim(),
-      entryAt: nowIso(),
-      exitAt: null,
-      status: 'Em portaria',
-    };
+
+  route('GET', '/api/gate-logs', 'user', (ctx) => ok(db.gateLogs.filter((g) => normDate(g.date, zoned(g.entryAt)?.date) === dayOf(ctx))));
+  route('POST', '/api/gate-logs', 'user', (ctx) => commit(ctx, 'gateUpdated', () => {
+    const { body, user } = ctx;
+    const log = { id: newId(db.gateLogs, body.id), date: normDate(body.date), truckOrder: positive(body.truckOrder, db.gateLogs.length + 1), plate: plate(body.plate), driverName: rec.cleanText('driverName', body.driverName), responsible: rec.cleanText('responsável', body.responsible || user.username), entryAt: nowIso(), exitAt: null, status: 'Em portaria' };
+    if (!log.plate) throw new HttpError(400, 'Informe a placa.');
     db.gateLogs.unshift(log);
-    saveDb(db);
-    broadcast('gateUpdated', { by: user.username });
-    return sendJson(res, 201, log);
-  }
-  const gateMatch = pathname.match(/^\/api\/gate-logs\/([a-f0-9-]+)$/i);
-  if (gateMatch && req.method === 'PATCH') {
-    const i = db.gateLogs.findIndex((g) => g.id === gateMatch[1]);
-    if (i < 0) return sendJson(res, 404, { error: 'Registro de portaria não encontrado.' });
-    const body = await readBody(req);
-    db.gateLogs[i] = { ...db.gateLogs[i], ...body, exitAt: body.exitAt || db.gateLogs[i].exitAt || null };
-    saveDb(db);
-    broadcast('gateUpdated', { by: user.username });
-    return sendJson(res, 200, db.gateLogs[i]);
-  }
+    return created(log);
+  }));
+  route('PATCH', '/api/gate-logs/:id', 'user', (ctx) => commit(ctx, 'gateUpdated', () => {
+    const { body } = ctx;
+    const log = find(db.gateLogs, ctx.params.id, 'Registro de portaria não encontrado.');
+    Object.assign(log, {
+      truckOrder: positive(body.truckOrder, log.truckOrder),
+      plate: plate(body.plate ?? log.plate),
+      driverName: rec.cleanText('driverName', body.driverName ?? log.driverName),
+      responsible: rec.cleanText('responsável', body.responsible ?? log.responsible),
+      status: rec.cleanText('status', body.status ?? log.status),
+      exitAt: cleanExit(body.exitAt, log.exitAt),
+    });
+    return ok(log);
+  }));
 
-  // Comunicação
-  if (pathname === '/api/messages/templates' && req.method === 'GET') return sendJson(res, 200, db.templates);
-  if (pathname === '/api/messages' && req.method === 'GET') return sendJson(res, 200, db.messages.slice(0, 60));
-  if (pathname === '/api/messages' && req.method === 'POST') {
-    const body = await readBody(req);
-    const msg = { id: crypto.randomUUID(), text: String(body.text || '').trim(), createdAt: nowIso(), createdBy: user.username };
-    if (!msg.text) return sendJson(res, 400, { error: 'Mensagem vazia.' });
-    db.messages.unshift(msg);
-    saveDb(db);
-    broadcast('messagesUpdated', { by: user.username });
-    return sendJson(res, 201, msg);
-  }
+  // Comunicação e painel de chamadas
 
-  // Painel de chamadas
-  if (pathname === '/api/calls' && req.method === 'GET') return sendJson(res, 200, db.calls.slice(0, 120));
-  if (pathname === '/api/calls' && req.method === 'POST') {
-    const body = await readBody(req);
-    const call = { id: crypto.randomUUID(), order: Number(body.order || db.calls.length + 1), plate: String(body.plate || '').trim().toUpperCase(), status: String(body.status || 'Aguardando').trim(), createdAt: nowIso(), updatedAt: nowIso() };
+  route('GET', '/api/messages/templates', 'user', () => ok(db.templates));
+  route('GET', '/api/messages', 'user', () => ok(db.messages.slice(0, 60)));
+  route('POST', '/api/messages', 'user', (ctx) => commit(ctx, 'messagesUpdated', () => {
+    const message = { id: newId(db.messages, ctx.body.id), text: rec.cleanText('notes', ctx.body.text), createdAt: nowIso(), createdBy: ctx.user.username };
+    if (!message.text) throw new HttpError(400, 'Mensagem vazia.');
+    db.messages.unshift(message);
+    return created(message);
+  }));
+
+  route('GET', '/api/calls', 'user', () => ok(db.calls.slice(0, 120)));
+  route('POST', '/api/calls', 'user', (ctx) => commit(ctx, 'callsUpdated', () => {
+    const { body } = ctx;
+    const call = { id: newId(db.calls, body.id), order: positive(body.order, db.calls.length + 1), plate: plate(body.plate), status: rec.cleanText('status', body.status || 'Aguardando'), createdAt: nowIso(), updatedAt: nowIso() };
+    if (!call.plate) throw new HttpError(400, 'Informe a placa.');
     db.calls.unshift(call);
-    saveDb(db);
-    broadcast('callsUpdated', { by: user.username });
-    return sendJson(res, 201, call);
-  }
-  const callMatch = pathname.match(/^\/api\/calls\/([a-f0-9-]+)$/i);
-  if (callMatch && req.method === 'PATCH') {
-    const i = db.calls.findIndex((c) => c.id === callMatch[1]);
-    if (i < 0) return sendJson(res, 404, { error: 'Chamada não encontrada.' });
-    const body = await readBody(req);
-    db.calls[i] = { ...db.calls[i], ...body, updatedAt: nowIso() };
-    saveDb(db);
-    broadcast('callsUpdated', { by: user.username });
-    return sendJson(res, 200, db.calls[i]);
-  }
+    return created(call);
+  }));
+  route('PATCH', '/api/calls/:id', 'user', (ctx) => commit(ctx, 'callsUpdated', () => {
+    const { body } = ctx;
+    const call = find(db.calls, ctx.params.id, 'Chamada não encontrada.');
+    Object.assign(call, { order: positive(body.order, call.order), plate: plate(body.plate ?? call.plate), status: rec.cleanText('status', body.status ?? call.status), updatedAt: nowIso() });
+    return ok(call);
+  }));
 
   // Ocorrências e visitantes
-  if (pathname === '/api/incidents' && req.method === 'GET') return sendJson(res, 200, db.incidents.slice(0, 200).map((i) => ({ ...i, trailerPlate: String(i.trailerPlate || '').trim().toUpperCase(), repeatCount: Number(i.repeatCount || 1), photos: Array.isArray(i.photos) ? i.photos : [] })));
-  if (pathname === '/api/incidents' && req.method === 'POST') {
-    const body = await readBody(req);
-    const type = String(body.type || 'ocorrencia').trim();
-    const description = String(body.description || '').trim();
-    const trailerPlate = String(body.trailerPlate || '').trim().toUpperCase();
-    if (type.toLowerCase() === 'carreta recusada') {
-      const now = Date.now();
-      const windowMs = 1000 * 60 * 20;
-      const existingIndex = db.incidents.findIndex((x) => {
-        if (String(x.type || '').toLowerCase() !== 'carreta recusada') return false;
-        const samePlate = String(x.trailerPlate || '').trim().toUpperCase() === trailerPlate;
-        const sameDesc = String(x.description || '').trim().toLowerCase() === description.toLowerCase();
-        const recent = x.createdAt && (now - new Date(x.createdAt).getTime()) <= windowMs;
-        return recent && (samePlate || sameDesc);
-      });
-      if (existingIndex >= 0) {
-        const existing = db.incidents[existingIndex];
-        existing.repeatCount = Number(existing.repeatCount || 1) + 1;
-        existing.updatedAt = nowIso();
-        if (description) existing.description = description;
-        if (trailerPlate) existing.trailerPlate = trailerPlate;
-        db.incidents[existingIndex] = existing;
-        saveDb(db);
-        broadcast('incidentsUpdated', { by: user.username });
-        return sendJson(res, 200, existing);
+
+  const REFUSED = 'carreta recusada';
+  const REPEAT_WINDOW = 20 * 60 * 1000;
+
+  route('GET', '/api/incidents', 'user', () => ok(db.incidents.slice(0, 200).map(viewIncident)));
+  route('POST', '/api/incidents', 'user', (ctx) => commit(ctx, 'incidentsUpdated', () => {
+    const { body, user } = ctx;
+    const id = newId(db.incidents, body.id);
+    const type = rec.cleanText('tipo', body.type || 'ocorrencia');
+    const description = rec.cleanText('notes', body.description);
+    const trailerPlate = plate(body.trailerPlate);
+    if (lower(type) === REFUSED) {
+      // Com placa, só junta com a mesma placa; sem placa, junta pela descrição.
+      const repeated = db.incidents.find((x) => lower(x.type) === REFUSED
+        && Date.now() - new Date(x.createdAt).getTime() <= REPEAT_WINDOW
+        && (trailerPlate ? String(x.trailerPlate || '').toUpperCase() === trailerPlate : !x.trailerPlate && lower(x.description) === lower(description)));
+      if (repeated) {
+        repeated.repeatCount = Number(repeated.repeatCount || 1) + 1;
+        repeated.updatedAt = nowIso();
+        repeated.aliases = [...(repeated.aliases || []), id];
+        if (description) repeated.description = description;
+        return ok(viewIncident(repeated));
       }
     }
-    const incident = {
-      id: crypto.randomUUID(),
-      type,
-      description,
-      trailerPlate,
-      severity: String(body.severity || 'baixa').trim(),
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-      createdBy: user.username,
-      status: 'aberta',
-      repeatCount: 1,
-      photos: [],
-    };
+    const incident = { id, type, description, trailerPlate, severity: rec.cleanText('severidade', body.severity || 'baixa'), createdAt: nowIso(), updatedAt: nowIso(), createdBy: user.username, status: 'aberta', repeatCount: 1, photos: [] };
     db.incidents.unshift(incident);
-    saveDb(db);
-    broadcast('incidentsUpdated', { by: user.username });
-    return sendJson(res, 201, incident);
+    return created(incident);
+  }));
+  route('POST', '/api/incidents/:id/photos', 'user', (ctx) => attach(
+    ctx,
+    'incidentsUpdated',
+    () => find(db.incidents, ctx.params.id, 'Ocorrência não encontrada.'),
+    (incident, item) => { incident.photos = [item, ...(incident.photos || [])]; },
+  ), UPLOAD_BODY);
+
+  route('GET', '/api/visitors', 'user', () => ok(db.visitors.slice(0, 200)));
+  route('POST', '/api/visitors', 'user', (ctx) => commit(ctx, 'visitorsUpdated', () => {
+    const { body, user } = ctx;
+    const visitor = { id: newId(db.visitors, body.id), name: rec.cleanText('nome', body.name), company: rec.cleanText('empresa', body.company), reason: rec.cleanText('motivo', body.reason), inAt: nowIso(), outAt: null, createdBy: user.username };
+    if (!visitor.name) throw new HttpError(400, 'Informe o nome do visitante.');
+    db.visitors.unshift(visitor);
+    return created(visitor);
+  }));
+
+  // Administração
+
+  const adminView = (u) => ({ ...publicUser(u), active: u.active !== false, pending: Boolean(u.pending), createdAt: u.createdAt });
+  const isActiveAdmin = (u) => u.role === 'admin' && u.active !== false;
+  const findUser = (id) => find(db.users, id, 'Usuário não encontrado.');
+
+  route('GET', '/api/admin/users', 'admin', () => ok(db.users.map(adminView)));
+  route('POST', '/api/admin/users', 'admin', async (ctx) => {
+    const user = { ...await buildUser(ctx.body), mustChangePassword: true };
+    return commit(ctx, null, () => { addUser(user); return created(adminView(user)); });
+  });
+  route('PATCH', '/api/admin/users/:id', 'admin', async (ctx) => {
+    const { body } = ctx;
+    const passwordHash = body.password === undefined ? null : await auth.hashPassword(cleanPassword(body.password));
+    return commit(ctx, null, () => {
+      const target = findUser(ctx.params.id);
+      const next = { ...target };
+      if (body.name !== undefined) next.name = rec.cleanText('nome', body.name) || target.name;
+      if (body.role !== undefined) next.role = body.role === 'admin' ? 'admin' : 'conferente';
+      if (body.active !== undefined) { next.active = Boolean(body.active); next.pending = false; }
+      if (passwordHash) Object.assign(next, { passwordHash, mustChangePassword: true, tokenVersion: (target.tokenVersion || 0) + 1 });
+      if (isActiveAdmin(target) && !isActiveAdmin(next) && db.users.filter(isActiveAdmin).length === 1) {
+        throw new HttpError(409, 'Este é o único administrador ativo. Promova outra pessoa antes.');
+      }
+      Object.assign(target, next);
+      return ok(adminView(target));
+    });
+  });
+  // Só recusa cadastros pendentes; quem já trabalhou no sistema é desativado, para manter a auditoria.
+  route('DELETE', '/api/admin/users/:id', 'admin', (ctx) => commit(ctx, null, () => {
+    const target = findUser(ctx.params.id);
+    if (!target.pending) throw new HttpError(409, 'Só cadastros pendentes podem ser recusados. Para os demais, desative o acesso.');
+    db.users.splice(db.users.indexOf(target), 1);
+    return ok({ id: target.id });
+  }));
+
+  route('GET', '/api/admin/settings', 'admin', () => ok(db.settings));
+  route('PATCH', '/api/admin/settings', 'admin', (ctx) => commit(ctx, 'recordsUpdated', () => {
+    const { body } = ctx;
+    const sla = { ...db.settings.sla };
+    for (const key of Object.keys(DEFAULT_SLA)) {
+      if (body.sla?.[key] === undefined) continue;
+      const minutes = Number(body.sla[key]);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) throw new HttpError(400, 'Limites de tempo: use minutos inteiros, de 1 a 10080.');
+      sla[key] = minutes;
+    }
+    const minutesOf = (raw, label) => {
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 0 || value > 1440) throw new HttpError(400, `${label}: use minutos inteiros, de 0 a 1440.`);
+      return value;
+    };
+    const rules = { ...db.settings.rules };
+    if (body.rules?.checklist !== undefined) {
+      if (!['bloquear', 'avisar'].includes(body.rules.checklist)) throw new HttpError(400, 'Conferência: use "bloquear" ou "avisar".');
+      rules.checklist = body.rules.checklist;
+    }
+    if (body.rules?.toleranceMin !== undefined) rules.toleranceMin = minutesOf(body.rules.toleranceMin, 'Tolerância de atraso');
+    if (body.rules?.noShowMin !== undefined) rules.noShowMin = minutesOf(body.rules.noShowMin, 'Não comparecimento');
+    if (rules.noShowMin < rules.toleranceMin) throw new HttpError(400, 'O prazo de não comparecimento precisa ser maior que a tolerância.');
+
+    const company = { ...db.settings.company };
+    for (const key of ['name', 'document', 'address']) if (body.company?.[key] !== undefined) company[key] = rec.cleanText(key, body.company[key]);
+
+    let { rates } = db.settings.detention;
+    if (body.rate) {
+      const value = Math.round(Number(String(body.rate.value).replace(',', '.')) * 100) / 100;
+      if (!isValidDate(body.rate.since)) throw new HttpError(400, 'Informe a data de início do valor da estadia.');
+      if (!(value > 0 && value < 1000)) throw new HttpError(400, 'Valor por tonelada/hora inválido.');
+      rates = [...rates.filter((r) => r.since !== body.rate.since), { since: body.rate.since, value }].sort((a, b) => a.since.localeCompare(b.since));
+    }
+
+    let { docks } = db.settings;
+    if (body.docks !== undefined) {
+      if (!Array.isArray(body.docks) || body.docks.length > 200) throw new HttpError(400, 'Lista de docas inválida.');
+      docks = body.docks.map((d, i) => ({
+        id: UUID.test(d?.id) ? d.id : crypto.randomUUID(),
+        name: rec.cleanText('doca', d?.name),
+        priority: positive(d?.priority, i + 1),
+        maxDockMinutes: Math.min(positive(d?.maxDockMinutes, sla.dockMin), 10080),
+        shift: rec.cleanText('turno', d?.shift),
+        capacity: Math.min(positive(d?.capacity, 1), 50),
+        blocked: Boolean(d?.blocked),
+        blockedReason: d?.blocked ? rec.cleanText('motivo da interdição', d?.blockedReason) : '',
+      }));
+      if (docks.some((d) => !d.name)) throw new HttpError(400, 'Informe o nome da doca.');
+      if (docks.some((d) => d.blocked && !d.blockedReason)) throw new HttpError(400, 'Informe o motivo da interdição.');
+      if (new Set(docks.map((d) => yard.dockKey(d.name))).size !== docks.length) throw new HttpError(409, 'Já existe uma doca com esse nome.');
+    }
+    db.settings = { ...db.settings, sla, docks, rules, company, detention: { rates } };
+    return ok(db.settings);
+  }));
+
+  for (const name of ['clients', 'carriers']) {
+    route('GET', `/api/admin/${name}`, 'admin', () => ok(db[name]));
+    route('POST', `/api/admin/${name}`, 'admin', (ctx) => commit(ctx, null, () => {
+      const item = { id: newId(db[name], ctx.body.id), name: rec.cleanText('nome', ctx.body.name) };
+      if (!item.name) throw new HttpError(400, 'Informe o nome.');
+      db[name].push(item);
+      return created(item);
+    }));
   }
 
-  const incidentPhotoMatch = pathname.match(/^\/api\/incidents\/([a-f0-9-]+)\/photos$/i);
-  if (incidentPhotoMatch && req.method === 'POST') {
-    const i = db.incidents.findIndex((x) => x.id === incidentPhotoMatch[1]);
-    if (i < 0) return sendJson(res, 404, { error: 'Ocorrência não encontrada.' });
-    const body = await readBody(req);
-    const file = saveAttachment(body.dataUrl, body.fileName || 'ocorrencia');
-    db.incidents[i].photos ||= [];
-    db.incidents[i].photos.unshift({ id: crypto.randomUUID(), ...file, uploadedBy: user.username, uploadedAt: nowIso() });
-    saveDb(db);
-    broadcast('incidentsUpdated', { by: user.username });
-    return sendJson(res, 201, db.incidents[i].photos[0]);
-  }
+  // Relatórios, alertas e exceções
 
-  if (pathname === '/api/visitors' && req.method === 'GET') return sendJson(res, 200, db.visitors.slice(0, 200));
-  if (pathname === '/api/visitors' && req.method === 'POST') {
-    const body = await readBody(req);
-    const v = { id: crypto.randomUUID(), name: String(body.name || '').trim(), company: String(body.company || '').trim(), reason: String(body.reason || '').trim(), inAt: nowIso(), outAt: null, createdBy: user.username };
-    db.visitors.unshift(v);
-    saveDb(db);
-    broadcast('visitorsUpdated', { by: user.username });
-    return sendJson(res, 201, v);
-  }
-
-  // Admin
-  if (pathname === '/api/admin/users' && req.method === 'GET') {
-    if (!requireAdmin(user, res)) return;
-    return sendJson(res, 200, db.users.map((u) => ({ id: u.id, name: u.name, username: u.username, role: u.role, createdAt: u.createdAt })));
-  }
-  const adminUserMatch = pathname.match(/^\/api\/admin\/users\/([a-f0-9-]+)$/i);
-  if (adminUserMatch && req.method === 'PATCH') {
-    if (!requireAdmin(user, res)) return;
-    const i = db.users.findIndex((u) => u.id === adminUserMatch[1]);
-    if (i < 0) return sendJson(res, 404, { error: 'Usuário não encontrado.' });
-    const body = await readBody(req);
-    db.users[i] = { ...db.users[i], name: body.name ?? db.users[i].name, role: body.role === 'admin' ? 'admin' : 'conferente' };
-    saveDb(db);
-    return sendJson(res, 200, { ok: true });
-  }
-
-  if (pathname === '/api/admin/settings' && req.method === 'GET') {
-    if (!requireAdmin(user, res)) return;
-    return sendJson(res, 200, db.settings);
-  }
-  if (pathname === '/api/admin/settings' && req.method === 'PATCH') {
-    if (!requireAdmin(user, res)) return;
-    const body = await readBody(req);
-    db.settings = { ...db.settings, ...body, sla: { ...db.settings.sla, ...(body.sla || {}) } };
-    saveDb(db);
-    return sendJson(res, 200, db.settings);
-  }
-
-  if (pathname === '/api/admin/clients' && req.method === 'GET') {
-    if (!requireAdmin(user, res)) return;
-    return sendJson(res, 200, db.clients);
-  }
-  if (pathname === '/api/admin/clients' && req.method === 'POST') {
-    if (!requireAdmin(user, res)) return;
-    const body = await readBody(req);
-    const c = { id: crypto.randomUUID(), name: String(body.name || '').trim() };
-    db.clients.push(c); saveDb(db); return sendJson(res, 201, c);
-  }
-  if (pathname === '/api/admin/carriers' && req.method === 'GET') {
-    if (!requireAdmin(user, res)) return;
-    return sendJson(res, 200, db.carriers);
-  }
-  if (pathname === '/api/admin/carriers' && req.method === 'POST') {
-    if (!requireAdmin(user, res)) return;
-    const body = await readBody(req);
-    const c = { id: crypto.randomUUID(), name: String(body.name || '').trim() };
-    db.carriers.push(c); saveDb(db); return sendJson(res, 201, c);
-  }
-
-  // Reports + export + exceções
-  if (pathname === '/api/reports' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), todayIso());
-    const list = db.records.map(hydrateRecord).filter((r) => r.operationDate === d);
-    return sendJson(res, 200, calcReports(list));
-  }
-  if (pathname === '/api/reports/bottlenecks' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), todayIso());
-    const list = db.records.map(hydrateRecord).filter((r) => r.operationDate === d);
-    return sendJson(res, 200, calcBottlenecks(list));
-  }
-  if (pathname === '/api/docks' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), todayIso());
-    const list = db.records.map(hydrateRecord).filter((r) => r.operationDate === d);
-    return sendJson(res, 200, calcDockBoard(list));
-  }
-  if (pathname === '/api/alerts' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), todayIso());
-    const list = db.records.map(hydrateRecord).filter((r) => r.operationDate === d);
-    return sendJson(res, 200, { sla: db.settings.sla, items: calcAlerts(list, db.settings.sla) });
-  }
-  if (pathname === '/api/exceptions' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), todayIso());
-    const list = db.records.map(hydrateRecord).filter((r) => r.operationDate === d);
-    const alerts = calcAlerts(list, db.settings.sla);
-    const incidents = db.incidents.filter((i) => String(i.createdAt || '').startsWith(d));
-    const dockBoard = calcDockBoard(list).filter((dck) => dck.semMovimento > 0 || dck.fila > 0);
-    return sendJson(res, 200, {
-      alerts,
-      incidents,
-      dockExceptions: dockBoard,
+  route('GET', '/api/reports', 'user', (ctx) => ok(reportFor(recordsOf(dayOf(ctx)), ctx.user)));
+  route('GET', '/api/reports/bottlenecks', 'user', (ctx) => ok(reports.calcBottlenecks(recordsOf(dayOf(ctx)), db.settings.sla)));
+  route('GET', '/api/docks', 'user', (ctx) => ok(reports.calcDockBoard(recordsOf(dayOf(ctx)))));
+  route('GET', '/api/alerts', 'user', (ctx) => ok({ sla: db.settings.sla, items: reports.calcAlerts(recordsOf(dayOf(ctx)), db.settings) }));
+  route('GET', '/api/exceptions', 'user', (ctx) => {
+    const date = dayOf(ctx);
+    const list = recordsOf(date);
+    return ok({
+      alerts: reports.calcAlerts(list, db.settings),
+      incidents: db.incidents.filter((i) => zoned(i.createdAt)?.date === date).map(viewIncident),
+      dockExceptions: reports.calcDockBoard(list).filter((d) => d.semMovimento > 0 || d.fila > 0),
       actions: db.exceptionActions.slice(0, 100),
     });
-  }
-  const exActionMatch = pathname.match(/^\/api\/exceptions\/action$/i);
-  if (exActionMatch && req.method === 'POST') {
-    const body = await readBody(req);
-    const action = {
-      id: crypto.randomUUID(),
-      when: nowIso(),
-      actor: user.username,
-      targetType: String(body.targetType || 'geral'),
-      targetId: String(body.targetId || ''),
-      action: String(body.action || 'chamar'),
-      notes: String(body.notes || ''),
-    };
+  });
+  route('POST', '/api/exceptions/action', 'user', (ctx) => commit(ctx, null, () => {
+    const { body, user } = ctx;
+    const action = { id: crypto.randomUUID(), when: nowIso(), actor: user.username, targetType: rec.cleanText('targetType', body.targetType || 'geral'), targetId: rec.cleanText('targetId', body.targetId), action: rec.cleanText('action', body.action || 'chamar'), notes: rec.cleanText('notes', body.notes) };
     db.exceptionActions.unshift(action);
-    saveDb(db);
-    return sendJson(res, 201, action);
+    return created(action);
+  }));
+
+  // Exportação (CSV para todos; Excel, PDF e histórico completo só para administrador)
+
+  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const download = (raw, type, name) => ({ status: 200, raw, headers: { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${name}"` } });
+  function exportRecords(ctx, list, name, buildPdf) {
+    const format = lower(ctx.url.searchParams.get('format') || 'csv');
+    const admin = rec.isAdmin(ctx.user);
+    const rows = list.map((r) => ({ ...r, detention: yard.detention(r, db.settings) }));
+    if (format === 'csv') return download(exporter.buildCsv(rows, admin), 'text/csv; charset=utf-8', `${name}.csv`);
+    if (!admin) throw new HttpError(403, 'Somente administrador.');
+    if (['xls', 'xlsx', 'excel'].includes(format)) return download(exporter.buildXlsx(rows, admin), XLSX, `${name}.xlsx`);
+    if (format === 'pdf') return download(buildPdf(), 'application/pdf', `${name}.pdf`);
+    throw new HttpError(400, 'Formato inválido. Use csv, xlsx ou pdf.');
+  }
+  route('GET', '/api/export', 'user', (ctx) => {
+    const date = dayOf(ctx);
+    const list = recordsOf(date);
+    return exportRecords(ctx, list, `patio-${date}`, () => exporter.buildDayPdf(list, date));
+  });
+  route('GET', '/api/export-all', 'admin', (ctx) => exportRecords(ctx, db.records, 'patio-todos-dias', () => exporter.buildHistoryPdf(db.records)));
+
+  // --- atendimento ----------------------------------------------------------
+
+  async function serveFile(req, res, name) {
+    const file = path.join(PUBLIC_DIR, name === '/' ? 'index.html' : name);
+    const type = MIME[path.extname(file)];
+    if (!file.startsWith(PUBLIC_DIR + path.sep) || !type) throw new HttpError(404, 'Página não encontrada.');
+    const content = await fs.readFile(file).catch(() => { throw new HttpError(404, 'Página não encontrada.'); });
+    // no-cache + ETag: o navegador confere a cada visita e recebe versões novas na hora.
+    const etag = `"${crypto.createHash('sha1').update(content).digest('base64url')}"`;
+    const headers = { 'Cache-Control': 'no-cache', ETag: etag, ...SECURITY_HEADERS };
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': type, ...headers });
+    res.end(content);
   }
 
-  if (pathname === '/api/export' && req.method === 'GET') {
-    const d = normDate(url.searchParams.get('date'), todayIso());
-    const format = String(url.searchParams.get('format') || 'csv').toLowerCase();
-    const list = db.records.map(hydrateRecord).filter((r) => r.operationDate === d);
-    if (format === 'csv') {
-      const csv = buildCsv(list);
-      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="patio-${d}.csv"` });
-      return res.end(csv);
-    }
-    if (format === 'xls' || format === 'excel') {
-      const excel = buildExcelLike(list);
-      res.writeHead(200, { 'Content-Type': 'application/vnd.ms-excel; charset=utf-8', 'Content-Disposition': `attachment; filename="patio-${d}.xls"` });
-      return res.end(excel);
-    }
-    if (format === 'pdf') {
-      const text = `Relatório Pátio ${d}\nTotal: ${list.length}\nLiberados: ${list.filter((r)=>r.status==='Liberado').length}\nEm carregamento: ${list.filter((r)=>r.status==='Em carregamento').length}`;
-      const pdf = buildSimplePdf(text);
-      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="patio-${d}.pdf"` });
-      return res.end(pdf);
-    }
-    return sendJson(res, 400, { error: 'Formato inválido. Use csv, xls ou pdf.' });
+  async function serveUpload(req, res, name) {
+    const user = currentUser(req);
+    if (!user || user.mustChangePassword) throw new HttpError(401, 'Entre no sistema para ver este arquivo.');
+    const file = await uploads.read(name);
+    res.writeHead(200, { 'Content-Type': file.mime, 'Content-Disposition': file.disposition, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
+    res.end(file.content);
   }
 
-  if (pathname === '/api/export-all' && req.method === 'GET') {
-    const format = String(url.searchParams.get('format') || 'xls').toLowerCase();
-    const list = db.records.map(hydrateRecord);
-    if (format === 'xls' || format === 'excel') {
-      const excel = buildExcelLike(list);
-      res.writeHead(200, { 'Content-Type': 'application/vnd.ms-excel; charset=utf-8', 'Content-Disposition': 'attachment; filename="patio-todos-dias.xls"' });
-      return res.end(excel);
+  async function handle(req, res) {
+    if (!URL.canParse(req.url, 'http://localhost')) throw new HttpError(400, 'Endereço inválido.');
+    const url = new URL(req.url, 'http://localhost');
+    const { pathname } = url;
+
+    if (!pathname.startsWith('/api/')) {
+      if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'Método não permitido.');
+      if (pathname.startsWith('/uploads/')) await serveUpload(req, res, pathname.slice('/uploads/'.length));
+      else await serveFile(req, res, pathname);
+      return;
     }
-    if (format === 'pdf') {
-      const byDate = {};
-      for (const r of list) byDate[r.operationDate] = (byDate[r.operationDate] || 0) + 1;
-      const top = Object.entries(byDate).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 25).map(([d, q]) => `${d}: ${q}`).join(' | ');
-      const text = `Relatório geral de todos os dias
-Total de registros: ${list.length}
-Dias com lançamentos: ${Object.keys(byDate).length}
-Resumo por data: ${top || 'Sem dados'}`;
-      const pdf = buildSimplePdf(text);
-      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="patio-todos-dias.pdf"' });
-      return res.end(pdf);
+
+    const matches = routes.filter((r) => r.regex.test(pathname));
+    if (!matches.length) throw new HttpError(404, 'Rota não encontrada.');
+    const match = matches.find((r) => r.method === req.method);
+    if (!match) throw new HttpError(405, 'Método não permitido.');
+
+    const ctx = { req, res, url, params: pathname.match(match.regex).groups || {}, user: currentUser(req) };
+    if (match.access !== 'public') {
+      if (!ctx.user) throw new HttpError(401, 'Sessão encerrada. Entre novamente.');
+      if (ctx.user.mustChangePassword && match.access !== 'pending') throw new HttpError(403, 'Troque a senha para continuar.', 'PASSWORD_CHANGE_REQUIRED');
+      if (match.access === 'admin' && !rec.isAdmin(ctx.user)) throw new HttpError(403, 'Somente administrador.');
     }
-    return sendJson(res, 400, { error: 'Formato inválido. Use xls ou pdf.' });
+    if (req.method !== 'GET') ctx.body = await readBody(req, match.limit);
+
+    const result = await match.handler(ctx);
+    if (!result) return; // a rota já respondeu (eventos em tempo real)
+    if (result.raw === undefined) { send(res, result.status, result.data, result.headers); return; }
+    res.writeHead(result.status, { 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...result.headers });
+    res.end(result.raw);
   }
 
-  if (pathname.startsWith('/uploads/')) return serveUpload(pathname, res);
-  return serveStatic(req, res, pathname);
-});
+  // Único ponto que trata falhas: nenhuma requisição, por pior que seja, derruba o servidor.
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((error) => {
+      const expected = error instanceof HttpError;
+      if (!expected) console.error(`${nowIso()} ${req.method} ${req.url.split('?')[0]}`, error);
+      if (res.headersSent) { res.destroy(); return; }
+      // Corpo não lido por inteiro: fecha a conexão em vez de receber o resto.
+      const headers = req.complete ? {} : { Connection: 'close' };
+      send(res, expected ? error.status : 500, { error: expected ? error.message : 'Erro interno. Tente de novo.', code: error.code }, headers);
+    });
+  });
 
-ensureInfra();
-server.listen(PORT, () => console.log(`Servidor rodando em http://localhost:${PORT}`));
+  async function close() {
+    clearInterval(heartbeat);
+    for (const res of streams.keys()) res.end();
+    const closed = new Promise((resolve) => { server.close(resolve); });
+    server.closeIdleConnections();
+    await store.save();
+    await closed;
+  }
+
+  return { server, store, close };
+}
+
+async function main() {
+  const dataDir = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+  const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, 'uploads'));
+  const port = Number(process.env.PORT) || 4173;
+  const { server, store, close } = await createApp({ dataDir, uploadDir });
+
+  const weak = store.db.users.filter(auth.hasPublishedPassword).map((u) => u.username);
+  if (weak.length) console.warn(`ATENÇÃO: ainda com a senha padrão, que é pública: ${weak.join(', ')}. A troca é exigida no próximo acesso.`);
+
+  server.on('error', (error) => {
+    console.error(error.code === 'EADDRINUSE' ? `A porta ${port} já está em uso. Feche o outro servidor ou defina PORT.` : error);
+    process.exit(1);
+  });
+  server.listen(port, () => console.log(`Servidor rodando em http://localhost:${port}`));
+
+  let closing = false;
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      if (closing) return;
+      closing = true;
+      close().finally(() => process.exit(0));
+    });
+  }
+}
+
+if (require.main === module) main().catch((error) => { console.error(error.message); process.exit(1); });
+
+module.exports = { createApp };
