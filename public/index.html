@@ -42,7 +42,7 @@
       <div class="app-shell">
         <aside class="sidebar">
           <h3>Menu</h3>
-          <button type="button" class="nav-btn active" id="nav-launch" data-topic="lancamentos">Lançamentos</button>
+          <button type="button" class="nav-btn active edit-only" id="nav-launch" data-topic="lancamentos">Lançamentos</button>
           <button type="button" class="nav-btn" data-topic="patio">Pátio agora</button>
           <button type="button" class="nav-btn" data-topic="agenda">Agendamentos</button>
           <button type="button" class="nav-btn staff-only" data-topic="registros">Registros</button>
@@ -145,7 +145,7 @@
             <h3>Permanência, prazo legal e agenda</h3>
             <div id="indicators" class="reports-grid"></div>
             <p id="indicators-note" class="hint"></p>
-            <div class="report-editor">
+            <div class="report-editor edit-only">
               <h3>Lançar horários de carregamento</h3>
               <div class="inline-form">
                 <select id="reportRecordId"></select>
@@ -168,11 +168,11 @@
 
 
           <section class="topic" id="topic-ocorrencias">
-            <h2>Tipos de ocorrência</h2>
+            <h2>Ocorrências</h2>
             <div class="topic-driver-filter"><label>Selecionar ID do motorista</label><select class="topic-driver-select" data-topic-select="ocorrencias"></select></div>
             <div id="rejectedTrailerCardOccurrence" class="occurrence-alert hidden rejected"></div>
             <div id="blockedTrailerCardOccurrence" class="occurrence-alert hidden"></div>
-            <form id="occurrence-form" class="inline-form">
+            <form id="occurrence-form" class="inline-form edit-only">
               <select id="occurrenceType">
                 <option value="carreta recusada">Carreta recusada</option>
                 <option value="carreta bloqueada">Carreta bloqueada</option>
@@ -216,7 +216,7 @@
               <form id="user-form" class="inline-form">
                 <input id="user-name" placeholder="Nome" required />
                 <input id="user-username" placeholder="Usuário" autocapitalize="none" autocomplete="off" required />
-                <select id="user-role" aria-label="Perfil"><option value="conferente">Conferente</option><option value="portaria">Portaria</option><option value="admin">Administrador</option></select>
+                <select id="user-role" aria-label="Perfil"><option value="conferente">Conferente</option><option value="portaria">Portaria</option><option value="consulta">Consulta</option><option value="admin">Administrador</option></select>
                 <button type="submit">Criar usuário</button>
               </form>
               <div id="users-list" class="list"></div>
@@ -282,7 +282,7 @@
       <p id="record-note" class="hint"></p>
       <div id="record-fields" class="record-details-grid"></div>
       <p id="record-error" class="message" role="alert"></p>
-      <div class="actions"><button type="submit">Salvar</button><button type="button" id="record-cancel" class="secondary">Cancelar</button></div>
+      <div class="actions"><button type="submit" id="record-save">Salvar</button><button type="button" id="record-cancel" class="secondary">Cancelar</button></div>
     </form>
   </dialog>
 

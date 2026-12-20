@@ -175,9 +175,14 @@ function legalTime(record) {
 }
 
 const GATE_BUTTONS = { saida: [['exit', 'Registrar saída']] };
+function stageButtons({ stage, priority }) {
+  if (isViewer()) return [];
+  if (isGate()) return GATE_BUTTONS[stage] || [];
+  return [...YARD_BUTTONS[stage], ...(isAdmin() && stage === 'fila' ? [['priority', priority ? 'Tirar prioridade' : 'Dar prioridade']] : [])];
+}
 
 function yardCard(record, index) {
-  const buttons = isGate() ? [...(GATE_BUTTONS[record.stage] || []), ['receipt', 'Comprovante']] : [...YARD_BUTTONS[record.stage], ...(isAdmin() && record.stage === 'fila' ? [['priority', record.priority ? 'Tirar prioridade' : 'Dar prioridade']] : []), ['receipt', 'Comprovante'], ['edit', 'Detalhes']];
+  const buttons = [...stageButtons(record), ['receipt', 'Comprovante'], ...(isGate() ? [] : [['edit', 'Detalhes']])];
   // Desbloquear lançamento do administrador é decisão dele.
   const allowed = buttons.filter(([action]) => !(action === 'unblock' && record.lockedForConferente));
   return html`<article class="yard-card" data-id="${record.id}">
@@ -258,7 +263,7 @@ function renderAgenda() {
   setHtml($('agenda-list'), appointments.length ? appointments.map((a) => html`<div class="list-item user-item" data-id="${a.id}">
     <div><strong>${brTime(a.scheduledAt)} · ${a.plate}${a.trailerPlate && `/${a.trailerPlate}`}</strong> <span class="tag ${SITUATION_CLASS[a.situation]}">${a.situation}</span><br>
       <small>${[a.driverName, a.dock && `Doca ${a.dock}`, a.carrier, a.client, a.arrivedAt && `chegou às ${brTime(a.arrivedAt)}`, a.reschedules.length > 0 && `reagendado ${a.reschedules.length}x (${a.reschedules[0].reason})`, a.cancelReason && `motivo: ${a.cancelReason}`].filter(Boolean).join(' · ') || 'Sem outros dados'}</small></div>
-    ${a.status === 'Agendado' && html`<div class="actions"><button type="button" class="mini" data-agenda="arrive">Registrar chegada</button>
+    ${a.status === 'Agendado' && !isViewer() && html`<div class="actions"><button type="button" class="mini" data-agenda="arrive">Registrar chegada</button>
       ${isAdmin() && html`<button type="button" class="mini secondary" data-agenda="reschedule">Reagendar</button><button type="button" class="mini remove" data-agenda="cancel">Cancelar</button>`}</div>`}
   </div>`) : html`<p class="empty">Nenhum agendamento em ${brDay(overview.date)}.</p>`);
 }

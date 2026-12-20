@@ -561,15 +561,16 @@ test('banco da versão anterior entra sem encher o pátio e sem tratar previsão
 
 // --- perfil portaria --------------------------------------------------------
 
-async function gateClient() {
-  const name = `porteiro${serial += 1}`;
-  const { status, data } = await admin('POST', '/api/admin/users', { name, username: name, role: 'portaria', password: 'provisoria-1' });
+async function clientAs(role) {
+  const name = `${role}${serial += 1}`;
+  const { status, data } = await admin('POST', '/api/admin/users', { name, username: name, role, password: 'provisoria-1' });
   assert.equal(status, 201);
-  const gate = client(base);
-  await gate.login(name, 'provisoria-1');
-  assert.equal((await gate('POST', '/api/password', { current: 'provisoria-1', next: 'senha-da-portaria' })).status, 200);
-  return Object.assign(gate, { id: data.id });
+  const who = client(base);
+  await who.login(name, 'provisoria-1');
+  assert.equal((await who('POST', '/api/password', { current: 'provisoria-1', next: 'senha-definitiva' })).status, 200);
+  return Object.assign(who, { id: data.id });
 }
+const gateClient = () => clientAs('portaria');
 
 test('portaria: só chega às rotas liberadas para ela', async () => {
   const gate = await gateClient();
@@ -654,6 +655,35 @@ test('perfil: trocar vale na hora, com a pessoa conectada, e nome desconhecido �
   const { id } = (await admin('GET', '/api/admin/users')).data.find((u) => u.username === 'novoporteiro');
   assert.equal((await admin('PATCH', `/api/admin/users/${id}`, { role: 'portaria' })).data.pending, true, 'escolher o perfil não aprova');
   assert.deepEqual((({ role: r, active }) => [r, active])((await admin('PATCH', `/api/admin/users/${id}`, { active: true })).data), ['portaria', true]);
+});
+
+// --- perfil consulta --------------------------------------------------------
+
+test('consulta: nenhuma rota do sistema aceita alteração, nem as que forem criadas depois', async () => {
+  const viewer = await clientAs('consulta');
+  const r = await add({ attachments: [] });
+  const source = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  const routes = [...source.matchAll(/route\('([A-Z]+)', ['`]([^'`]+)['`], '(\w+)'/g)].map(([, method, url, access]) => ({ method, access, url: url.replace(':id', r.id).replace('${name}', 'clients') }));
+  assert.ok(routes.length > 40, 'a leitura das rotas continua funcionando');
+  const before = JSON.stringify(app.store.db);
+  for (const { method, url, access } of routes) {
+    if (['public', 'pending'].includes(access) || url === '/api/events') continue;
+    const { status } = await viewer(method, url, method === 'GET' ? undefined : { status: 'Liberado', exitTime: minutesAgo(0), name: 'x', plate: 'AAA1A11', text: 'x' });
+    assert.equal(status, method !== 'GET' || access === 'admin' ? 403 : 200, `${method} ${url}`);
+  }
+  assert.equal(JSON.stringify(app.store.db), before, 'nada mudou no banco');
+});
+
+test('consulta: vê o mesmo que o conferente, sem os dados do administrador', async () => {
+  const viewer = await clientAs('consulta');
+  await add({ client: 'Cliente Secreto', carrier: 'Transp Secreta', notes: 'Nota Secreta', arrivalTime: minutesAgo(400), capacityTons: 30 });
+  const read = async (who, url) => { const { data } = await who('GET', url); return JSON.stringify({ ...data, role: '', generatedAt: '' }); };
+  const seen = await read(viewer, '/api/overview');
+  assert.equal(seen, await read(conf, '/api/overview'));
+  assert.ok(!/Secret[ao]|"value"/.test(seen));
+  assert.equal((await viewer('GET', '/api/export?format=csv')).status, 200);
+  assert.equal((await viewer('GET', '/api/export?format=pdf')).status, 403);
+  assert.equal((await viewer('POST', '/api/password', { current: 'senha-definitiva', next: 'outra-senha-boa' })).status, 200, 'a própria senha ela troca');
 });
 
 // --- arquivos da tela -------------------------------------------------------

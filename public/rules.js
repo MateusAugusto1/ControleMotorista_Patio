@@ -3,7 +3,7 @@
  * A tela avisa na hora (inclusive sem rede); o servidor confere de novo e tem a palavra final.
  */
 const Rules = (() => {
-  const ROLES = { conferente: 'Conferente', portaria: 'Portaria', admin: 'Administrador' };
+  const ROLES = { conferente: 'Conferente', portaria: 'Portaria', consulta: 'Consulta', admin: 'Administrador' };
   const STATUS = { waiting: 'Não liberado', loading: 'Em carregamento', released: 'Liberado', blocked: 'Bloqueado' };
 
   // --- placas (Resolução Contran 969/2022) ----------------------------------

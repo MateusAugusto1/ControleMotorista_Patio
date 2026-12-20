@@ -38,6 +38,7 @@ const brDateTime = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateS
 const duration = (min) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`);
 const isAdmin = () => currentUser?.role === 'admin';
 const isGate = () => currentUser?.role === 'portaria';
+const isViewer = () => currentUser?.role === 'consulta';
 
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -336,7 +337,10 @@ const ROLE_HINTS = {
   admin: 'Perfil administrador: acesso completo, incluindo usuários, limites de tempo e exportações.',
   conferente: 'Perfil conferente: lançamentos, horários e acompanhamento.',
   portaria: 'Perfil portaria: registra a chegada e a saída e acompanha o pátio.',
+  consulta: 'Perfil consulta: vê o pátio, os registros e os relatórios, sem alterar nada.',
 };
+// Quem vê os elementos marcados com cada classe no HTML.
+const VISIBLE_TO = { 'admin-only': isAdmin, 'staff-only': () => !isGate(), 'edit-only': () => !isViewer() };
 function showApp() {
   const { role } = currentUser;
   $('auth-card').classList.add('hidden');
@@ -346,9 +350,8 @@ function showApp() {
   $('session-info').textContent = `${currentUser.name} (${Rules.ROLES[role]})`;
   $('role-hint').textContent = ROLE_HINTS[role];
   $('role-hint').className = `role-hint ${role}`;
-  // admin-only: só administrador. staff-only: todos, menos a portaria.
-  document.querySelectorAll('.admin-only, .staff-only').forEach((el) => {
-    const allowed = el.classList.contains('admin-only') ? isAdmin() : !isGate();
+  document.querySelectorAll('.admin-only, .staff-only, .edit-only').forEach((el) => {
+    const allowed = Object.entries(VISIBLE_TO).every(([name, visible]) => !el.classList.contains(name) || visible());
     el.classList.toggle('hidden', !allowed);
     if ('disabled' in el) el.disabled = !allowed;
   });
@@ -357,7 +360,7 @@ function showApp() {
   $('dock').required = !isGate();
   $('dock').placeholder = isGate() ? 'Doca (se souber)' : 'Doca';
   clearCheckin();
-  openTopic('lancamentos');
+  openTopic(isViewer() ? 'patio' : 'lancamentos');
 }
 
 function openTopic(name) {
@@ -572,6 +575,9 @@ const driverRecords = () => overview.records.filter((r) => !selectedDriverId || 
 
 function actionButtons(r) {
   const locked = r.lockedForConferente;
+  if (isViewer()) return html`<button type="button" class="mini" data-action="edit">Detalhes</button>
+    <button type="button" class="mini secondary" data-action="receipt">Comprovante</button>
+    <button type="button" class="mini secondary" data-action="history">Auditoria</button>`;
   return html`<button type="button" class="mini edit" data-action="edit" ${r.closedForConferente && 'disabled'}>${locked ? 'Horários e conferência' : 'Editar'}</button>
     <button type="button" class="mini secondary" data-action="receipt">Comprovante</button>
     <button type="button" class="mini secondary" data-action="history">Auditoria</button>
@@ -579,7 +585,7 @@ function actionButtons(r) {
     ${isAdmin() && html`<button type="button" class="mini remove" data-action="remove">Excluir</button>`}`;
 }
 const attachmentLinks = (r) => r.attachments.map((a) => html`<a href="${a.url}" target="_blank" rel="noopener">📎 ${a.fileName.replace(/^\d+-[0-9a-f]{8}-/, '')}</a> `);
-const statusSelect = (r) => html`<select class="status" aria-label="Status de ${r.driverName}" ${(r.lockedForConferente || r.closedForConferente) && 'disabled'}>${statuses.map((s) => html`<option ${s === r.status && 'selected'}>${s}</option>`)}</select>`;
+const statusSelect = (r) => html`<select class="status" aria-label="Status de ${r.driverName}" ${(r.lockedForConferente || r.closedForConferente || isViewer()) && 'disabled'}>${statuses.map((s) => html`<option ${s === r.status && 'selected'}>${s}</option>`)}</select>`;
 function stageNote(r) {
   let text = Rules.STAGES[r.stage] === r.status ? '' : Rules.STAGES[r.stage] || '';
   if (r.exitMissing) text = 'Saída não registrada';
@@ -646,7 +652,16 @@ function openRecordDialog(record) {
   $('record-title').textContent = recordLabel(record);
   $('record-note').textContent = record.lockedForConferente ? 'Lançamento feito por administrador: você pode ajustar horários, conferência, notas e lacres.' : 'O status muda na lista ou em Pátio agora.';
   $('record-error').textContent = '';
+  const readOnly = isViewer();
+  if (readOnly) {
+    $('record-note').textContent = 'Somente leitura.';
+    $('record-fields').querySelectorAll('input, textarea').forEach((el) => { el.disabled = true; });
+  }
+  $('record-fields').classList.toggle('read-only', readOnly);
+  $('record-save').classList.toggle('hidden', readOnly);
+  $('record-cancel').textContent = readOnly ? 'Fechar' : 'Cancelar';
   $('record-dialog').showModal();
+  if (readOnly) $('record-dialog').scrollTop = 0; // o foco vai para "Fechar", no fim da janela
 }
 $('record-cancel').addEventListener('click', () => $('record-dialog').close());
 

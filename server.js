@@ -12,7 +12,7 @@ const appointments = require('./lib/appointments');
 const reports = require('./lib/reports');
 const exporter = require('./lib/export');
 const { createUploads } = require('./lib/uploads');
-const { cleanRole } = require('./lib/fields');
+const { cleanRole, isViewer } = require('./lib/fields');
 const { ROLES } = require('./public/rules');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -220,7 +220,8 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
   const routes = [];
   /**
    * access: 'public' | 'pending' (aceita quem ainda precisa trocar a senha) | 'gate' (todos os perfis)
-   * | 'user' (conferente e administrador) | 'admin'. A portaria só entra onde estiver escrito 'gate'.
+   * | 'user' (todos, menos a portaria) | 'admin'. A portaria só entra onde estiver escrito 'gate'.
+   * O perfil consulta vê o mesmo que o conferente, mas só passa em GET: nenhuma rota GET pode alterar dados.
    */
   function route(method, pattern, access, handler, limit = MB) {
     const regex = new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[\\w-]+)')}$`);
@@ -760,6 +761,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
       if (!ctx.user) throw new HttpError(401, 'Sessão encerrada. Entre novamente.');
       if (ctx.user.mustChangePassword && match.access !== 'pending') throw new HttpError(403, 'Troque a senha para continuar.', 'PASSWORD_CHANGE_REQUIRED');
       if (match.access === 'admin' && !rec.isAdmin(ctx.user)) throw new HttpError(403, 'Somente administrador.');
+      if (isViewer(ctx.user) && req.method !== 'GET' && match.access !== 'pending') throw new HttpError(403, 'O perfil consulta só visualiza. Peça a alteração ao conferente ou ao administrador.');
       if (match.access === 'user' && rec.isGate(ctx.user)) throw new HttpError(403, 'O perfil portaria não tem acesso a esta função.');
     }
     if (req.method !== 'GET') ctx.body = await readBody(req, match.limit);

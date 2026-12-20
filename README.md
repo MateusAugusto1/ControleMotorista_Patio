@@ -25,21 +25,22 @@ Na primeira abertura da versão 3.1, registros com data anterior a ontem e sem h
 
 ## Perfis
 
-| | Portaria | Conferente | Administrador |
-|---|---|---|---|
-| Registrar chegada, com fotos | sim | sim | sim |
-| Ver o pátio e a agenda, emitir comprovante | sim | sim | sim |
-| Registrar saída | só de veículo liberado | sim | sim |
-| Chamar, carregar, liberar, bloquear | não | sim | sim |
-| Registrar saída sem carregar, com motivo | não | sim | sim |
-| Ver registros do dia, relatórios, ocorrências e anexos | não | sim | sim |
-| Alterar registro feito por administrador | não | horários, conferência, notas, lacres, capacidade e bloqueio | sim |
-| Desbloquear | não | menos em registro de administrador | sim |
-| Alterar registro com saída | não | não | sim |
-| Dar prioridade na fila, criar e mudar agendamentos | não | não | sim |
-| Transportadora, cliente, documento, observações, valor da estadia | não vê | não vê | sim |
-| Exportar | não | CSV do dia | CSV, Excel e PDF, do dia ou de todos |
-| Excluir registro, usuários, docas, regras e limites | não | não | sim |
+| | Consulta | Portaria | Conferente | Administrador |
+|---|---|---|---|---|
+| Ver o pátio e a agenda, emitir comprovante | sim | sim | sim | sim |
+| Ver registros do dia, detalhes, auditoria, relatórios, painel TV, ocorrências e anexos | sim | não | sim | sim |
+| Registrar chegada, com fotos | não | sim | sim | sim |
+| Registrar saída | não | só de veículo liberado | sim | sim |
+| Chamar, carregar, liberar, bloquear, registrar saída sem carregar | não | não | sim | sim |
+| Alterar registro feito por administrador | não | não | horários, conferência, notas, lacres, capacidade e bloqueio | sim |
+| Desbloquear | não | não | menos em registro de administrador | sim |
+| Alterar registro com saída | não | não | não | sim |
+| Dar prioridade na fila, criar e mudar agendamentos | não | não | não | sim |
+| Transportadora, cliente, documento, observações, valor da estadia | não vê | não vê | não vê | sim |
+| Exportar | CSV do dia | não | CSV do dia | CSV, Excel e PDF, do dia ou de todos |
+| Excluir registro, usuários, docas, regras e limites | não | não | não | sim |
+
+O perfil consulta não altera nada: o servidor recusa qualquer ação dele que não seja de leitura, exceto trocar a própria senha.
 
 A portaria pode registrar a chegada sem a doca. Ela vem do agendamento, se houver, ou é definida por quem chamar o veículo. Erro de digitação da portaria é corrigido pelo conferente.
 
