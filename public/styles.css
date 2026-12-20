@@ -20,6 +20,7 @@ button{background:var(--primary);border-color:var(--primary);color:#fff;font-wei
 .role-hint{border:1px solid var(--line);border-radius:10px;padding:.55rem .65rem;margin:.2rem 0 .8rem;font-size:.92rem}
 .role-hint.admin{background:#fff3f4;color:#7f0911}
 .role-hint.portaria{background:#f3f9f4;color:#1f4d2c}
+.role-hint.consulta{background:#f6f5fa;color:#3d3560}
 .role-hint.conferente{background:#f7fafc;color:#304458}
 .topic{display:none}.topic.active{display:block}
 
@@ -166,3 +167,4 @@ dialog .actions{margin-top:.9rem}
 .tv-calls strong,.tv-calls b{font-size:clamp(1.5rem,4vw,2.6rem)}.tv-calls b{color:#ffd166;margin-left:auto}
 #topic-relatorios h3{color:var(--primary-dark);margin:.8rem 0 .2rem}
 .grid>*{min-width:0}
+.read-only :disabled{opacity:1;color:inherit;-webkit-text-fill-color:currentColor;cursor:default}
