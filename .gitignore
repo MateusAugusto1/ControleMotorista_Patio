@@ -1,0 +1,6 @@
+node_modules/
+# Dados da operação: nunca vão para o GitHub
+data/
+uploads/
+*.log
+.env

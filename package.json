@@ -1,14 +1,16 @@
 {
   "name": "controle-patio-logistico",
-  "version": "2.0.0",
+  "version": "3.1.0",
   "description": "Sistema multiusuário de controle de motoristas com backend para operação em produção",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check public/app.js"
+    "test": "node --test",
+    "check": "node --check server.js && node --check public/rules.js && node --check public/app.js && node --check public/yard.js && node --check public/offline.js && node --check public/sw.js"
   },
   "keywords": ["logistica", "patio", "motoristas", "multiusuario"],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "type": "commonjs",
+  "engines": { "node": ">=20" }
 }

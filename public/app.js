@@ -1,887 +1,952 @@
 const API = '/api';
-const statuses = ['Não liberado', 'Em carregamento', 'Liberado', 'Bloqueado'];
-const today = new Date().toISOString().slice(0, 10);
-const DATE_FILTER_KEY = 'patio.selectedDate.v1';
+const statuses = Object.values(Rules.STATUS);
+const MAX_FILE = 8 * 1024 * 1024;
+const USER_KEY = 'patio.user';
+const DAY_KEY = 'patio.day';
+const LOGOUT_KEY = 'patio.logoutPending';
 
-const authCard = document.getElementById('auth-card');
-const appCard = document.getElementById('app-card');
-const authMessage = document.getElementById('auth-message');
-const sessionInfo = document.getElementById('session-info');
-const loginForm = document.getElementById('login-form');
-const registerForm = document.getElementById('register-form');
-const tabs = document.querySelectorAll('.tab');
+const $ = (id) => document.getElementById(id);
 
-const navButtons = document.querySelectorAll('.nav-btn');
-const topics = document.querySelectorAll('.topic');
-const topicDriverSelects = document.querySelectorAll('.topic-driver-select');
-
-const operationDateInput = document.getElementById('operationDate');
-const dayFilter = document.getElementById('dayFilter');
-const searchInput = document.getElementById('search');
-const statusFilter = document.getElementById('statusFilter');
-const showReleasedCheckbox = document.getElementById('showReleased');
-
-const driverForm = document.getElementById('driver-form');
-const recordsBody = document.getElementById('records-body');
-const mobileCards = document.getElementById('mobile-cards');
-const dashboard = document.getElementById('dashboard');
-const reportsBox = document.getElementById('reports');
-const reportRecordId = document.getElementById('reportRecordId');
-const reportLoadStart = document.getElementById('reportLoadStart');
-const reportLoadEnd = document.getElementById('reportLoadEnd');
-const startReportTimeBtn = document.getElementById('startReportTimeBtn');
-const finishReportTimeBtn = document.getElementById('finishReportTimeBtn');
-const quickRejectBtn = document.getElementById('quickRejectBtn');
-const reportTimesList = document.getElementById('report-times-list');
-const occurrenceForm = document.getElementById('occurrence-form');
-const occurrenceType = document.getElementById('occurrenceType');
-const occurrenceTrailerPlate = document.getElementById('occurrenceTrailerPlate');
-const occurrenceDescription = document.getElementById('occurrenceDescription');
-const occurrenceList = document.getElementById('occurrence-list');
-const occurrencePhotoInput = document.getElementById('occurrencePhoto');
-const rejectedTrailerCardOccurrence = document.getElementById('rejectedTrailerCardOccurrence');
-const blockedTrailerCardOccurrence = document.getElementById('blockedTrailerCardOccurrence');
-const arrivalTimeInput = document.getElementById('arrivalTimeInput');
-const exitTimeInput = document.getElementById('exitTimeInput');
-const horsePhotoInput = document.getElementById('horsePhotoInput');
-const trailerPhotoInput = document.getElementById('trailerPhotoInput');
-const dockBoard = document.getElementById('dockBoard');
-const monthPerformanceChart = document.getElementById('monthPerformanceChart');
-const dayPerformanceChart = document.getElementById('dayPerformanceChart');
-const dayPerformanceTitle = document.getElementById('dayPerformanceTitle');
-const exportCsvBtn = document.getElementById('exportCsvBtn');
-const exportPdfBtn = document.getElementById('exportPdfBtn');
-const exportXlsBtn = document.getElementById('exportXlsBtn');
-const logoutButton = document.getElementById('logout');
-const tvAutoRefresh = document.getElementById('tvAutoRefresh');
-const attachmentInput = document.getElementById('attachment-input');
-const roleHint = document.getElementById('role-hint');
-
-let token = localStorage.getItem('token') || '';
-let currentUser = JSON.parse(localStorage.getItem('user') || 'null');
-let records = [];
-let reports = null;
-let incidents = [];
-let docks = [];
+let currentUser = null;
+let overview = null;
+let offline = false;
+let selectedDriverId = '';
+let selectedMonth = '';
+let attachTargetId = null;
 let eventsStream = null;
 let tvTimer = null;
-let attachTargetId = null;
-let selectedDriverKey = '';
-let driverCatalog = [];
-let allRecordsCache = [];
-let selectedMonthKey = '';
+let currentDay = localToday();
 
-const savedDate = localStorage.getItem(DATE_FILTER_KEY);
-const initialDate = /^\d{4}-\d{2}-\d{2}$/.test(savedDate || '') ? savedDate : today;
-operationDateInput.value = initialDate;
-dayFilter.value = initialDate;
+// --- utilidades -------------------------------------------------------------
 
-tabs.forEach((tab) => {
-  tab.addEventListener('click', () => {
-    tabs.forEach((t) => t.classList.remove('active'));
-    tab.classList.add('active');
-    loginForm.classList.toggle('hidden', tab.dataset.tab !== 'login');
-    registerForm.classList.toggle('hidden', tab.dataset.tab !== 'register');
-  });
-});
+/** Data local do aparelho. toISOString() usaria UTC e viraria o dia às 21h no Brasil. */
+function localToday() { return toLocalInput(new Date()).slice(0, 10); }
 
-navButtons.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    navButtons.forEach((item) => item.classList.remove('active'));
-    btn.classList.add('active');
-    const topicId = `topic-${btn.dataset.topic}`;
-    topics.forEach((topic) => topic.classList.toggle('active', topic.id === topicId));
-  });
-});
-
-loginForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    const data = await request('/login', {
-      method: 'POST',
-      body: {
-        username: document.getElementById('login-username').value,
-        password: document.getElementById('login-password').value,
-        selectedRole: document.getElementById('login-role').value,
-      },
-    }, false);
-    token = data.token;
-    currentUser = data.user;
-    localStorage.setItem('token', token);
-    localStorage.setItem('user', JSON.stringify(currentUser));
-    await bootstrap();
-  } catch (err) { authMessage.textContent = err.message; }
-});
-
-registerForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    await request('/register', { method: 'POST', body: { name: document.getElementById('register-name').value, username: document.getElementById('register-username').value, password: document.getElementById('register-password').value, role: document.getElementById('register-role').value } }, false);
-    authMessage.textContent = 'Conta criada com sucesso.';
-  } catch (err) { authMessage.textContent = err.message; }
-});
-
-logoutButton.addEventListener('click', () => {
-  token = '';
-  currentUser = null;
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-  if (eventsStream) eventsStream.close();
-  if (tvTimer) clearInterval(tvTimer);
-  showAuth();
-});
-
-window.addEventListener('online', flushOutbox);
-
-
+function toLocalInput(value) {
+  const d = new Date(value);
+  if (!value || Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
 
 function toIso(value) {
-  if (!value) return null;
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString();
+  const d = new Date(value);
+  return !value || Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+const brDay = (iso) => String(iso || '').split('-').reverse().join('/');
+const brDateTime = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
+const duration = (min) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`);
+const isAdmin = () => currentUser?.role === 'admin';
+
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // randomUUID só existe em HTTPS/localhost; na rede interna por HTTP usamos a mesma fonte aleatória.
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
 }
 
-function buildTeamFromInputs() {
-  const members = [1, 2, 3, 4]
-    .map((n) => document.getElementById(`teamMember${n}`)?.value.trim() || '')
-    .filter(Boolean);
-  return members.join(' · ');
+/**
+ * html`...` escapa todo valor automaticamente, para um nome como "<img onerror=...>" aparecer como texto.
+ * Só o resultado de outro html`...` entra sem escape.
+ */
+class SafeHtml { constructor(text) { this.text = text; } }
+function toHtml(value) {
+  if (value instanceof SafeHtml) return value.text;
+  if (Array.isArray(value)) return value.map(toHtml).join('');
+  if (value === false || value === null || value === undefined) return '';
+  return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+const html = (parts, ...values) => new SafeHtml(parts.reduce((out, part, i) => out + toHtml(values[i - 1]) + part));
+const setHtml = (el, content) => { el.innerHTML = toHtml(content); };
+
+function toast(message, type = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  $('toasts').append(el);
+  setTimeout(() => el.remove(), type === 'error' ? 8000 : 4000);
 }
 
-driverForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const horsePhotoFile = horsePhotoInput.files?.[0] || null;
-  const trailerPhotoFile = trailerPhotoInput.files?.[0] || null;
-  const payload = {
-    operationDate: operationDateInput.value,
-    driverId: normalizeDriverId(document.getElementById('driverId').value),
-    driverName: normalizeDriverName(document.getElementById('driverName').value),
-    plate: document.getElementById('plate').value.trim().toUpperCase(),
-    trailerPlate: document.getElementById('trailerPlate').value.trim().toUpperCase(),
-    dock: document.getElementById('dock').value.trim(),
-    team: buildTeamFromInputs(),
-    status: document.getElementById('status').value,
-    carrier: document.getElementById('carrier').value.trim(),
-    client: document.getElementById('client').value.trim(),
-    document: document.getElementById('document').value.trim(),
-    invoiceNumber: document.getElementById('invoiceNumber').value.trim(),
-    sealNumber: document.getElementById('sealNumber').value.trim(),
-    arrivalTime: toIso(arrivalTimeInput.value),
-    exitTime: toIso(exitTimeInput.value),
-    notes: document.getElementById('notes').value.trim(),
-  };
-  const linkedName = driverNameById(payload.driverId);
-  if (linkedName) payload.driverName = linkedName;
-  const created = await sendOrQueue('/records', 'POST', payload);
+// --- comunicação com o servidor ---------------------------------------------
 
-  if (created?.id) {
-    if (horsePhotoFile) {
-      const dataUrl = await fileToDataUrl(horsePhotoFile);
-      await sendOrQueue(`/records/${created.id}/attachments`, 'POST', { fileName: `cavalo-${horsePhotoFile.name}`, dataUrl });
-    }
-    if (trailerPhotoFile) {
-      const dataUrl = await fileToDataUrl(trailerPhotoFile);
-      await sendOrQueue(`/records/${created.id}/attachments`, 'POST', { fileName: `carreta-${trailerPhotoFile.name}`, dataUrl });
-    }
-  } else if (horsePhotoFile || trailerPhotoFile) {
-    alert('Fotos serão enviadas quando o registro estiver online e disponível para anexos.');
-  }
-
-  driverForm.reset();
-  const selected = dayFilter.value || today;
-  localStorage.setItem(DATE_FILTER_KEY, selected);
-  operationDateInput.value = selected;
-});
-
-attachmentInput.addEventListener('change', () => {
-  const file = attachmentInput.files?.[0];
-  if (!file || !attachTargetId) return;
-  const reader = new FileReader();
-  reader.onload = async () => {
-    await sendOrQueue(`/records/${attachTargetId}/attachments`, 'POST', { fileName: file.name, dataUrl: reader.result });
-    attachmentInput.value = '';
-    attachTargetId = null;
-  };
-  reader.readAsDataURL(file);
-});
-
-searchInput.addEventListener('input', render);
-statusFilter.addEventListener('change', render);
-showReleasedCheckbox.addEventListener('change', render);
-dayFilter.addEventListener('change', async () => {
-  const selected = dayFilter.value || today;
-  localStorage.setItem(DATE_FILTER_KEY, selected);
-  operationDateInput.value = selected;
-  await loadAll();
-});
-
-exportCsvBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=csv`, '_blank'));
-exportXlsBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=xls`, '_blank'));
-exportPdfBtn.addEventListener('click', () => window.open(`${API}/export?date=${dayFilter.value}&format=pdf`, '_blank'));
-tvAutoRefresh.addEventListener('change', setupTvRefresh);
-
-startReportTimeBtn.addEventListener('click', async () => {
-  const id = reportRecordId.value;
-  if (!id) return alert('Selecione um registro.');
-  const start = toIso(reportLoadStart.value) || new Date().toISOString();
-  await sendOrQueue(`/records/${id}`, 'PATCH', { loadingStartedAt: start });
-});
-
-finishReportTimeBtn.addEventListener('click', async () => {
-  const id = reportRecordId.value;
-  if (!id) return alert('Selecione um registro.');
-  const rec = records.find((r) => r.id === id);
-  if (!rec) return alert('Registro não encontrado para finalizar.');
-
-  const end = toIso(reportLoadEnd.value) || new Date().toISOString();
-  let start = rec.loadingStartedAt || toIso(reportLoadStart.value) || rec.arrivalTime || end;
-
-  if (new Date(end).getTime() < new Date(start).getTime()) {
-    start = end;
-  }
-
-  await sendOrQueue(`/records/${id}`, 'PATCH', {
-    loadingStartedAt: start,
-    releasedAt: end,
-  });
-});
-
-quickRejectBtn.addEventListener('click', async () => {
-  const id = reportRecordId.value;
-  const rec = records.find((r) => r.id === id);
-  if (!rec) return alert('Selecione um registro para marcar a carreta recusada.');
-  await sendOrQueue('/incidents', 'POST', {
-    type: 'carreta recusada',
-    description: `Carreta recusada na doca ${rec.dock || '-'} (${rec.driverName})`,
-    trailerPlate: rec.trailerPlate || '',
-    severity: 'alta',
-  });
-});
-
-occurrenceForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const created = await sendOrQueue('/incidents', 'POST', {
-    type: occurrenceType.value,
-    description: occurrenceDescription.value.trim(),
-    trailerPlate: occurrenceTrailerPlate.value.trim().toUpperCase(),
-    severity: 'media',
-  });
-  const photo = occurrencePhotoInput.classList.contains('hidden') ? null : (occurrencePhotoInput.files?.[0] || null);
-  if (created?.id && photo) {
-    const dataUrl = await fileToDataUrl(photo);
-    await sendOrQueue(`/incidents/${created.id}/photos`, 'POST', { fileName: photo.name, dataUrl });
-  }
-  occurrenceForm.reset();
-});
-
-const OUTBOX_KEY = 'patio.offlineOutbox.v1';
-
-async function request(endpoint, options = {}, withAuth = true) {
-  const response = await fetch(`${API}${endpoint}`, {
-    method: options.method || 'GET',
-    headers: { 'Content-Type': 'application/json', ...(withAuth && token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Erro');
-  return data;
+class ApiError extends Error {
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
+class NetworkError extends Error {}
 
-async function sendOrQueue(endpoint, method, body) {
+async function call(endpoint, { method = 'GET', body, key, timeout = 20000 } = {}) {
+  let response;
   try {
-    const data = await request(endpoint, { method, body });
-    await loadAll();
-    return data;
+    response = await fetch(`${API}${endpoint}`, {
+      method,
+      headers: { ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }), ...(key ? { 'Idempotency-Key': key } : {}) },
+      body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+      signal: AbortSignal.timeout(timeout),
+    });
   } catch {
-    const outbox = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
-    outbox.push({ endpoint, method, body, queuedAt: new Date().toISOString() });
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
-    alert('Sem conexão. Ação guardada para sincronizar depois.');
+    throw new NetworkError('Sem conexão com o servidor.');
+  }
+  if ([502, 503, 504].includes(response.status)) throw new NetworkError('Servidor fora do ar.');
+  if (response.ok) return response;
+  const data = await response.json().catch(() => ({}));
+  throw new ApiError(response.status, data.error || `Erro ${response.status}.`, data.code);
+}
+
+/** Chamada comum do app: trata sessão vencida e troca de senha obrigatória em um só lugar. */
+async function request(endpoint, options) {
+  try {
+    return await (await call(endpoint, options)).json();
+  } catch (error) {
+    if (error.status === 401 && currentUser) leaveApp('Sua sessão terminou. Entre novamente.');
+    if (error.code === 'PASSWORD_CHANGE_REQUIRED') openPasswordDialog(true);
+    throw error;
+  }
+}
+
+/** Executa uma ação da tela e mostra o erro, se houver. Devolve null em caso de falha. */
+async function attempt(action) {
+  try {
+    return await action();
+  } catch (error) {
+    toast(error.message, 'error');
     return null;
   }
 }
 
-async function flushOutbox() {
-  const outbox = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
-  if (!outbox.length) return;
-  const pending = [];
-  for (const item of outbox) {
-    try { await request(item.endpoint, { method: item.method, body: item.body }); } catch { pending.push(item); }
-  }
-  localStorage.setItem(OUTBOX_KEY, JSON.stringify(pending));
-  await loadAll();
-}
+// --- fila offline -----------------------------------------------------------
 
-function showAuth() {
-  authCard.classList.remove('hidden');
-  appCard.classList.add('hidden');
-  sessionInfo.textContent = 'Não autenticado';
-}
+const sendItem = (item) => request(item.endpoint, { method: item.method, body: item.body, key: item.key, timeout: item.body?.dataUrl ? 90000 : 20000 });
+const myQueue = async () => (await Offline.list()).filter((i) => i.userId === currentUser?.id);
 
-function showApp() {
-  authCard.classList.add('hidden');
-  appCard.classList.remove('hidden');
-  const isAdmin = currentUser?.role === 'admin';
-  sessionInfo.textContent = `${currentUser?.name || ''} (${isAdmin ? 'Administrador' : 'Conferente'})`;
-  roleHint.textContent = isAdmin
-    ? 'Perfil administrador: acesso completo (campos administrativos, exportação PDF e atalhos de gestão).'
-    : 'Perfil conferente: acesso operacional (lançamentos, horários e acompanhamento sem funções administrativas).';
-  roleHint.className = `role-hint ${isAdmin ? 'admin' : 'conferente'}`;
-
-  for (const id of ['carrier', 'client', 'document', 'notes']) {
-    const el = document.getElementById(id);
-    el.disabled = !isAdmin;
-    el.classList.toggle('hidden', !isAdmin);
-  }
-
-  document.querySelectorAll('.admin-only').forEach((el) => {
-    if (isAdmin) {
-      el.classList.remove('hidden');
-      el.disabled = false;
-    } else {
-      el.classList.add('hidden');
-      el.disabled = true;
+/**
+ * Envia agora ou, sem rede, guarda para depois. Só falta de conexão vai para a fila:
+ * recusa do servidor (dado inválido, sem permissão) aparece na hora para ser corrigida.
+ */
+async function submit(endpoint, method, body, label) {
+  const item = { key: uuid(), userId: currentUser.id, endpoint, method, body, label, queuedAt: new Date().toISOString() };
+  const waiting = await myQueue().catch(() => []);
+  if (!waiting.some((i) => !i.error)) {
+    try {
+      const data = await sendItem(item);
+      scheduleReload();
+      return data;
+    } catch (error) {
+      if (!(error instanceof NetworkError)) throw error;
+      setOffline(true);
     }
-  });
+  }
+  try {
+    await Offline.add(item);
+  } catch {
+    throw new Error('Sem conexão, e este aparelho não permitiu guardar a ação. Tente de novo quando a rede voltar.');
+  }
+  toast('Sem conexão. Ação guardada; será enviada quando a rede voltar.');
+  await renderQueue();
+  flushQueue();
+  return { queued: true };
 }
 
-async function bootstrap() {
-  if (!token) return showAuth();
-  showApp();
-  await loadAll();
-  openEvents();
-  setupTvRefresh();
-  await flushOutbox();
+let flushing = null;
+function flushQueue() {
+  flushing ||= sendQueue().catch(() => {}).finally(() => { flushing = null; });
+  return flushing;
+}
+
+async function sendQueue() {
+  let sent = 0;
+  for (const item of (await myQueue()).filter((i) => !i.error)) {
+    try {
+      await sendItem(item);
+      await Offline.remove(item.seq);
+      sent += 1;
+    } catch (error) {
+      // Sem rede, sessão vencida ou servidor sobrecarregado: para e tenta depois, mantendo a ordem.
+      if (error instanceof NetworkError || [401, 408, 429].includes(error.status) || error.status >= 500 || error.code) break;
+      await Offline.put({ ...item, error: error.message });
+    }
+  }
+  await renderQueue();
+  if (sent) {
+    toast(`${sent} ${sent === 1 ? 'ação sincronizada' : 'ações sincronizadas'}.`);
+    scheduleReload();
+  }
+}
+
+async function renderQueue() {
+  const items = await myQueue().catch(() => []);
+  const box = $('queue-box');
+  box.classList.toggle('hidden', !items.length);
+  const failed = items.filter((i) => i.error).length;
+  const waiting = items.length - failed;
+  setHtml(box, html`
+    <strong>${[waiting && `${waiting} aguardando envio`, failed && `${failed} com problema`].filter(Boolean).join(' · ')}</strong>
+    <ul>${items.map((i) => html`<li>${i.label} <small>(${brDateTime(i.queuedAt)})</small>
+      ${i.error && html`<br><span class="queue-error">${i.error}</span>
+        <button type="button" class="mini secondary" data-queue="retry" data-seq="${i.seq}">Tentar de novo</button>
+        <button type="button" class="mini remove" data-queue="discard" data-seq="${i.seq}">Descartar</button>`}</li>`)}</ul>`);
+}
+
+$('queue-box').addEventListener('click', async (e) => {
+  const { queue, seq } = e.target.dataset;
+  if (!queue) return;
+  const item = (await myQueue()).find((i) => i.seq === Number(seq));
+  if (!item) return;
+  if (queue === 'discard') {
+    if (!confirm(`Descartar "${item.label}"? Ela não será enviada.`)) return;
+    await Offline.remove(item.seq);
+  } else {
+    await Offline.put({ ...item, error: null });
+    await flushQueue();
+  }
+  renderQueue();
+});
+
+/** A versão antiga guardava na fila até ações recusadas: ficam para conferência, sem reenvio automático. */
+async function importOldQueue() {
+  const old = JSON.parse(localStorage.getItem('patio.offlineOutbox.v1') || '[]');
+  for (const { endpoint, method, body, queuedAt } of old) {
+    const label = `${method} ${endpoint.split('/')[1]} ${body?.driverName || body?.description || body?.fileName || ''}`.trim();
+    await Offline.add({ key: uuid(), userId: currentUser.id, endpoint, method, body, queuedAt, label, error: 'Ação guardada pela versão anterior. Confira se já não foi lançada antes de reenviar.' });
+  }
+  localStorage.removeItem('patio.offlineOutbox.v1');
+}
+
+// --- carregamento -----------------------------------------------------------
+
+let reloadTimer = null;
+let reloadTicket = 0;
+
+/** Junta avisos próximos (várias pessoas lançando) em uma única atualização. */
+function scheduleReload(ms = 250) {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(reload, ms);
+}
+
+async function reload() {
+  if (!currentUser) return;
+  reloadTicket += 1;
+  const ticket = reloadTicket;
+  const params = new URLSearchParams({ date: $('dayFilter').value || currentDay, month: selectedMonth, driverId: selectedDriverId });
+  try {
+    const data = await request(`/overview?${params}`);
+    if (ticket !== reloadTicket || !currentUser) return; // chegou uma resposta mais nova
+    overview = data;
+    setOffline(false);
+    Offline.saveSnapshot({ userId: currentUser.id, data }).catch(() => {});
+    render();
+  } catch (error) {
+    if (ticket !== reloadTicket || !currentUser) return;
+    if (!(error instanceof NetworkError)) { if (!error.code && error.status !== 401) toast(error.message, 'error'); return; }
+    if (!overview) {
+      const saved = await Offline.loadSnapshot().catch(() => null);
+      if (saved?.userId === currentUser.id && saved.data.yard) overview = saved.data; // sem "yard": cópia de versão antiga
+    }
+    setOffline(true);
+    if (overview) {
+      showDay(overview.date); // sem rede só existe o último dia carregado
+      render();
+    }
+  }
+}
+
+function setOffline(value) {
+  offline = value;
+  const box = $('offline-box');
+  box.classList.toggle('hidden', !offline);
+  if (offline) box.textContent = `Sem conexão. ${overview ? `Mostrando os dados de ${brDay(overview.date)} carregados em ${brDateTime(overview.generatedAt)}.` : 'Você pode lançar normalmente; o envio acontece quando a rede voltar.'}`;
 }
 
 function openEvents() {
-  if (eventsStream) eventsStream.close();
-  eventsStream = new EventSource(`${API}/events?token=${encodeURIComponent(token)}`);
-  eventsStream.addEventListener('recordsUpdated', () => loadAll());
-  eventsStream.addEventListener('incidentsUpdated', () => loadAll());
+  eventsStream?.close();
+  const stream = new EventSource(`${API}/events`);
+  eventsStream = stream;
+  // "open" também dispara ao reconectar: busca o que mudou enquanto estava fora e envia a fila.
+  stream.addEventListener('open', () => { scheduleReload(); flushQueue(); });
+  for (const name of ['recordsUpdated', 'incidentsUpdated', 'appointmentsUpdated']) stream.addEventListener(name, () => scheduleReload());
+  stream.addEventListener('error', () => {
+    if (stream.readyState === EventSource.CLOSED) setTimeout(() => { if (eventsStream === stream && currentUser) { openEvents(); reload(); } }, 10000);
+  });
 }
 
 function setupTvRefresh() {
-  if (tvTimer) clearInterval(tvTimer);
-  if (tvAutoRefresh.checked) tvTimer = setInterval(() => loadExtrasOnly(), 15000);
+  clearInterval(tvTimer);
+  if ($('tvAutoRefresh').checked && currentUser) tvTimer = setInterval(reload, 15000);
 }
 
-async function loadAll() {
-  const d = dayFilter.value || initialDate || today;
-  localStorage.setItem(DATE_FILTER_KEY, d);
-  const [recordsOfDay, reportsData, docksData, incidentsData, allRecords] = await Promise.all([
-    request(`/records?date=${d}`),
-    request(`/reports?date=${d}`),
-    request(`/docks?date=${d}`),
-    request('/incidents'),
-    request('/records'),
-  ]);
-  records = recordsOfDay;
-  reports = reportsData;
-  docks = docksData;
-  incidents = incidentsData;
-  allRecordsCache = allRecords;
-  rebuildDriverCatalog(allRecords);
-  render();
-}
+// --- sessão -----------------------------------------------------------------
 
-async function loadExtrasOnly() {
-  const d = dayFilter.value || initialDate || today;
-  localStorage.setItem(DATE_FILTER_KEY, d);
-  const [docksData, allRecords] = await Promise.all([
-    request(`/docks?date=${d}`),
-    request('/records'),
-  ]);
-  docks = docksData;
-  allRecordsCache = allRecords;
-  rebuildDriverCatalog(allRecords);
-  renderDockBoard();
-  renderTvPerformance();
-}
-
-
-function normalizeDriverId(value) {
-  return String(value || '').trim().toUpperCase();
-}
-
-function normalizeDriverName(value) {
-  return String(value || '').trim();
-}
-
-function rebuildDriverCatalog(allRecords) {
-  const byId = new Map();
-  for (const record of allRecords || []) {
-    const id = normalizeDriverId(record.driverId);
-    const name = normalizeDriverName(record.driverName);
-    if (!id) continue;
-    if (!byId.has(id) || (name && !byId.get(id))) {
-      byId.set(id, name);
-    }
+async function boot() {
+  localStorage.removeItem('token');
+  localStorage.removeItem('user');
+  if (localStorage.getItem(LOGOUT_KEY)) {
+    // Saiu sem rede: termina de encerrar a sessão antes de qualquer outra coisa.
+    await call('/logout', { method: 'POST' }).then(() => localStorage.removeItem(LOGOUT_KEY)).catch(() => {});
+    showAuth();
+    return;
   }
-  driverCatalog = Array.from(byId.entries())
-    .map(([id, driverName]) => ({ id, driverName }))
-    .sort((a, b) => a.id.localeCompare(b.id, 'pt-BR'));
+  try {
+    enterApp((await (await call('/me')).json()).user);
+  } catch (error) {
+    const saved = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
+    if (error instanceof NetworkError && saved) enterApp(saved);
+    else showAuth();
+  }
 }
 
-function driverNameById(driverId) {
-  const normalized = normalizeDriverId(driverId);
-  if (!normalized) return '';
-  return driverCatalog.find((item) => item.id === normalized)?.driverName || '';
+async function enterApp(user) {
+  if (user.mustChangePassword) { openPasswordDialog(true); return; }
+  currentUser = user;
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  localStorage.removeItem(LOGOUT_KEY);
+  showApp();
+  await importOldQueue().catch(() => {});
+  await renderQueue();
+  await flushQueue();
+  await reload();
+  openEvents();
+  setupTvRefresh();
 }
 
-function driverKey(record) {
-  const id = normalizeDriverId(record?.driverId);
-  return id ? `id:${id}` : '';
+function leaveApp(message = '') {
+  currentUser = null;
+  overview = null;
+  selectedDriverId = '';
+  selectedMonth = '';
+  eventsStream?.close();
+  clearInterval(tvTimer);
+  localStorage.removeItem(USER_KEY);
+  Offline.clearSnapshot().catch(() => {});
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  showAuth(message);
 }
 
-function availableDrivers() {
-  return driverCatalog.map((item) => ({ key: `id:${item.id}`, id: item.id, driverName: item.driverName }));
+function showAuth(message = '') {
+  $('auth-card').classList.remove('hidden');
+  $('app-card').classList.add('hidden');
+  $('session-info').textContent = 'Não autenticado';
+  $('auth-message').textContent = message;
 }
 
-function syncTopicDriverSelects() {
-  const options = availableDrivers();
-  const base = '<option value="">Todos os IDs</option>';
-  const html = base + options.map((opt) => `<option value="${opt.key}">${opt.id} · ${opt.driverName || 'Motorista sem nome'}</option>`).join('');
-
-  topicDriverSelects.forEach((select) => {
-    select.innerHTML = html;
-    select.value = options.some((opt) => opt.key === selectedDriverKey) ? selectedDriverKey : '';
+function showApp() {
+  const admin = isAdmin();
+  $('auth-card').classList.add('hidden');
+  $('app-card').classList.remove('hidden');
+  $('login-form').reset();
+  $('auth-message').textContent = '';
+  $('session-info').textContent = `${currentUser.name} (${admin ? 'Administrador' : 'Conferente'})`;
+  $('role-hint').textContent = admin
+    ? 'Perfil administrador: acesso completo, incluindo usuários, limites de tempo e exportações.'
+    : 'Perfil conferente: lançamentos, horários e acompanhamento.';
+  $('role-hint').className = `role-hint ${admin ? 'admin' : 'conferente'}`;
+  document.querySelectorAll('.admin-only').forEach((el) => {
+    el.classList.toggle('hidden', !admin);
+    if ('disabled' in el) el.disabled = !admin;
   });
-
-  if (!options.some((opt) => opt.key === selectedDriverKey)) selectedDriverKey = '';
+  clearCheckin();
+  openTopic('lancamentos');
 }
 
-function syncDriverNameById() {
-  const driverIdInput = document.getElementById('driverId');
-  const driverNameInput = document.getElementById('driverName');
-  if (!driverIdInput || !driverNameInput) return;
-
-  const normalized = normalizeDriverId(driverIdInput.value);
-  if (!normalized) return;
-  driverIdInput.value = normalized;
-
-  const linkedName = driverNameById(normalized);
-  if (linkedName) driverNameInput.value = linkedName;
+function openTopic(name) {
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.topic === name));
+  document.querySelectorAll('.topic').forEach((t) => t.classList.toggle('active', t.id === `topic-${name}`));
+  if (name === 'admin') attempt(loadAdmin);
 }
 
-function statusClass(s) { return s === 'Liberado' ? 'status-dot green' : s === 'Em carregamento' ? 'status-dot yellow' : 'status-dot red'; }
+/** Evita envio em dobro (clique duplo) e mostra o erro sem perder o que foi digitado. */
+function onSubmit(form, handler, showError = (message) => toast(message, 'error')) {
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const button = e.submitter || form.querySelector('[type=submit]');
+    if (button.disabled) return;
+    button.disabled = true;
+    showError('', true);
+    try { await handler(); } catch (error) { showError(error.message); } finally { button.disabled = false; }
+  });
+}
+const toastError = (message) => { if (message) toast(message, 'error'); };
+const textError = (id) => (message) => { $(id).textContent = message; };
+
+document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+  $('login-form').classList.toggle('hidden', tab.dataset.tab !== 'login');
+  $('register-form').classList.toggle('hidden', tab.dataset.tab !== 'register');
+  $('auth-message').textContent = '';
+}));
+document.querySelectorAll('.nav-btn').forEach((btn) => btn.addEventListener('click', () => openTopic(btn.dataset.topic)));
+
+onSubmit($('login-form'), async () => {
+  const { user } = await request('/login', { method: 'POST', body: { username: $('login-username').value, password: $('login-password').value } });
+  if (user.mustChangePassword) $('password-current').value = $('login-password').value;
+  await enterApp(user);
+}, textError('auth-message'));
+
+onSubmit($('register-form'), async () => {
+  const { message } = await request('/register', { method: 'POST', body: { name: $('register-name').value, username: $('register-username').value, password: $('register-password').value } });
+  $('register-form').reset();
+  $('auth-message').textContent = message;
+}, textError('auth-message'));
+
+$('logout').addEventListener('click', async () => {
+  const waiting = (await myQueue().catch(() => [])).length;
+  if (waiting && !confirm(`Há ${waiting} ação(ões) ainda não enviada(s). Elas ficam neste aparelho e seguem quando você entrar de novo. Sair mesmo assim?`)) return;
+  localStorage.setItem(LOGOUT_KEY, '1');
+  leaveApp();
+  await call('/logout', { method: 'POST' }).then(() => localStorage.removeItem(LOGOUT_KEY)).catch(() => {});
+});
+
+// Troca de senha
+
+let passwordForced = false;
+function openPasswordDialog(forced) {
+  passwordForced = forced;
+  $('password-intro').classList.toggle('hidden', !forced);
+  $('password-cancel').textContent = forced ? 'Sair' : 'Cancelar';
+  $('password-error').textContent = '';
+  if (!$('password-dialog').open) $('password-dialog').showModal();
+}
+$('change-password').addEventListener('click', () => openPasswordDialog(false));
+$('password-dialog').addEventListener('cancel', (e) => { if (passwordForced) e.preventDefault(); });
+$('password-dialog').addEventListener('close', () => $('password-form').reset());
+$('password-cancel').addEventListener('click', () => {
+  $('password-dialog').close();
+  if (passwordForced) { leaveApp(); call('/logout', { method: 'POST' }).catch(() => {}); }
+});
+onSubmit($('password-form'), async () => {
+  if ($('password-next').value !== $('password-confirm').value) throw new Error('A confirmação não é igual à nova senha.');
+  const { user } = await request('/password', { method: 'POST', body: { current: $('password-current').value, next: $('password-next').value } });
+  $('password-dialog').close();
+  toast('Senha alterada.');
+  if (currentUser) openEvents(); // a sessão foi renovada
+  else await enterApp(user);
+}, textError('password-error'));
+
+// --- fotos e anexos ---------------------------------------------------------
+
+/** Reduz fotos do celular (4 a 12 MB) para cerca de 300 KB: envia rápido e cabe na fila offline. */
+async function shrinkPhoto(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 400 * 1024) return file;
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/jpeg', 0.82); });
+    return blob && blob.size < file.size ? blob : file;
+  } catch {
+    return file;
+  }
+}
+
+async function sendFile(endpoint, file, name, label) {
+  const ready = await shrinkPhoto(file);
+  if (ready.size > MAX_FILE) throw new Error(`${file.name}: arquivo maior que 8 MB.`);
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`));
+    reader.readAsDataURL(ready);
+  });
+  return submit(endpoint, 'POST', { fileName: name, dataUrl }, label);
+}
+
+$('attachment-input').addEventListener('change', async () => {
+  const file = $('attachment-input').files?.[0];
+  const id = attachTargetId;
+  $('attachment-input').value = '';
+  if (!file || !id) return;
+  const saved = await attempt(() => sendFile(`/records/${id}/attachments`, file, file.name, `Anexo ${file.name}`));
+  if (saved && !saved.queued) toast('Anexo enviado.');
+});
+
+// --- novo lançamento --------------------------------------------------------
+
+const normId = (value) => String(value || '').trim().toUpperCase();
+const driverNameById = (id) => overview?.drivers.find((d) => d.id === normId(id))?.driverName || '';
+
+// Preenche o nome pelo ID e desfaz ao mudar o ID: sem isso, digitar "12" herdava o nome do motorista "1".
+let autoFilledName = '';
+function fillDriverName() {
+  const name = driverNameById($('driverId').value);
+  if (name) $('driverName').value = name;
+  else if (autoFilledName && $('driverName').value === autoFilledName) $('driverName').value = '';
+  autoFilledName = name;
+}
+$('driverId').addEventListener('input', fillDriverName);
+
+const checkboxes = (flags, checked = {}) => flags.map((flag) => html`<label class="check"><input type="checkbox" name="${flag}" ${checked[flag] && 'checked'} /> ${Rules.CHECKS[flag]}</label>`);
+const readChecks = (root, flags) => Object.fromEntries(flags.map((flag) => [flag, root.querySelector(`[name="${flag}"]`)?.checked]).filter(([, v]) => v !== undefined));
+$('driver-checks').insertAdjacentHTML('beforeend', toHtml(checkboxes(Object.keys(Rules.CHECKS))));
+
+const showBlockReason = () => $('blockReason').classList.toggle('hidden', $('status').value !== Rules.STATUS.blocked);
+$('status').addEventListener('change', showBlockReason);
+
+/** Mesma conferência do servidor, feita antes: sem rede, o erro aparece agora e não horas depois, na sincronização. */
+function assertFields({ plate, trailerPlate, foreignPlate, invoiceNumber }) {
+  const error = Rules.plateError(plate, 'Placa do cavalo', foreignPlate) || Rules.plateError(trailerPlate, 'Placa da carreta', foreignPlate) || Rules.invoiceError(invoiceNumber);
+  if (error) throw new Error(error);
+}
+function assertChecklist(step, record) {
+  const missing = overview?.rules?.checklist === 'avisar' ? [] : Rules.missingFor(step, record);
+  if (missing.length) throw new Error(`${step === 'release' ? 'Para liberar' : 'Para iniciar a carga'}, falta: ${missing.join(', ')}.`);
+}
+
+onSubmit($('driver-form'), async () => {
+  const id = uuid();
+  const value = (field) => $(field).value.trim();
+  const payload = { id, operationDate: value('operationDate'), driverId: normId(value('driverId')), team: [1, 2, 3, 4].map((n) => value(`teamMember${n}`)).filter(Boolean).join(' · ') };
+  for (const field of ['driverName', 'plate', 'trailerPlate', 'dock', 'status', 'invoiceNumber', 'sealNumber', 'capacityTons']) payload[field] = value(field);
+  if (isAdmin()) for (const field of ['carrier', 'client', 'document', 'notes']) payload[field] = value(field);
+  for (const field of ['plate', 'trailerPlate']) payload[field] = Rules.compact(payload[field]);
+  payload.foreignPlate = $('foreignPlate').checked;
+  payload.checklist = readChecks($('driver-checks'), Object.keys(Rules.CHECKS));
+  // Sem rede, o servidor só recebe isto mais tarde: a hora da chegada é a deste momento.
+  payload.arrivalTime = toIso(value('arrivalTimeInput')) || new Date().toISOString();
+  payload.appointmentId = checkin?.id;
+  if (payload.status === Rules.STATUS.blocked) payload.blockReason = value('blockReason');
+
+  assertFields(payload);
+  if (payload.status === Rules.STATUS.blocked && !payload.blockReason) throw new Error('Informe o motivo do bloqueio.');
+  if (payload.status === Rules.STATUS.loading) assertChecklist('start', payload);
+  if (payload.status === Rules.STATUS.released) assertChecklist('release', payload);
+
+  const saved = await submit('/records', 'POST', payload, `Lançamento ${payload.driverName} · ${payload.plate}`);
+  for (const [input, prefix] of [['horsePhotoInput', 'cavalo'], ['trailerPhotoInput', 'carreta']]) {
+    const file = $(input).files?.[0];
+    if (file) await attempt(() => sendFile(`/records/${id}/attachments`, file, `${prefix}-${file.name}`, `Foto ${prefix} · ${payload.plate}`));
+  }
+  if (!saved.queued) toast(`Lançamento de ${payload.driverName} registrado.`);
+  $('driver-form').reset();
+  clearCheckin();
+  showBlockReason();
+  autoFilledName = '';
+  $('operationDate').value = $('dayFilter').value || currentDay;
+}, toastError);
+
+// --- registros --------------------------------------------------------------
+
+const ADMIN_FIELDS = ['carrier', 'client', 'document', 'notes'];
+const TIMING_FIELDS = ['arrivalTime', 'calledAt', 'loadingStartedAt', 'releasedAt', 'exitTime'];
+const FIELD_LABELS = {
+  driverId: 'ID motorista', driverName: 'Motorista', plate: 'Placa cavalo', trailerPlate: 'Placa carreta', dock: 'Doca', team: 'Equipe', operationDate: 'Data operação',
+  invoiceNumber: 'NFs', sealNumber: 'Lacres', capacityTons: 'Capacidade (t)', arrivalTime: 'Chegada', calledAt: 'Chamada', loadingStartedAt: 'Início carga', releasedAt: 'Finalização', exitTime: 'Saída',
+  emptyExitReason: 'Motivo, se saiu sem carregar', carrier: 'Transportadora', client: 'Cliente', document: 'Documento', notes: 'Observações',
+};
+const EDIT_FIELDS = Object.keys(FIELD_LABELS);
+const HISTORY_LABELS = {
+  ...FIELD_LABELS, status: 'Status', delayReason: 'Motivo do atraso', checklist: 'Conferência', stageTimes: 'Etapas', attachment: 'Anexo', foreignPlate: 'Placa estrangeira',
+  blockReason: 'Motivo do bloqueio', blockResolution: 'Desbloqueio', priority: 'Prioridade', priorityReason: 'Motivo da prioridade',
+};
+const ACTION_LABELS = { created: 'criou', updated: 'alterou', attachment_uploaded: 'anexou', exit_missing: 'lançou nova chegada do veículo sem que esta saída tivesse sido registrada' };
+// O que o conferente pode mudar em lançamento do administrador.
+const OPERATION_FIELDS = [...TIMING_FIELDS, 'invoiceNumber', 'sealNumber', 'capacityTons', 'emptyExitReason'];
+
+const findRecord = (id) => overview?.records.find((r) => r.id === id) || overview?.yard.vehicles.find((r) => r.id === id);
+const statusClass = (s) => `status-dot ${{ Liberado: 'green', 'Em carregamento': 'yellow' }[s] || 'red'}`;
+const recordLabel = (r) => `${r.driverName} · ${r.plate}`;
 
 function visibleRecords() {
-  const q = searchInput.value.toLowerCase().trim();
-  const sf = statusFilter.value;
-  const showRel = showReleasedCheckbox.checked;
-  return records.filter((r) => {
-    const hay = `${r.driverId || ''} ${r.driverName} ${r.plate} ${r.trailerPlate || ''} ${r.dock} ${r.team}`.toLowerCase();
-    const byDriver = !selectedDriverKey || driverKey(r) === selectedDriverKey;
-    return byDriver && (!q || hay.includes(q)) && (sf === 'Todos' || r.status === sf) && (showRel || r.status !== 'Liberado');
+  const q = $('search').value.toLowerCase().trim();
+  const status = $('statusFilter').value;
+  const showReleased = $('showReleased').checked || status === 'Liberado';
+  return driverRecords().filter((r) => (!q || `${r.driverId} ${r.driverName} ${r.plate} ${r.trailerPlate} ${r.dock} ${r.team} ${r.invoiceNumber} ${Rules.invoiceLabel(r.invoiceNumber)}`.toLowerCase().includes(q))
+    && (status === 'Todos' || r.status === status) && (showReleased || r.status !== 'Liberado'));
+}
+const driverRecords = () => overview.records.filter((r) => !selectedDriverId || r.driverId === selectedDriverId);
+
+function actionButtons(r) {
+  const locked = r.lockedForConferente;
+  return html`<button type="button" class="mini edit" data-action="edit" ${r.closedForConferente && 'disabled'}>${locked ? 'Horários e conferência' : 'Editar'}</button>
+    <button type="button" class="mini secondary" data-action="receipt">Comprovante</button>
+    <button type="button" class="mini secondary" data-action="history">Auditoria</button>
+    <button type="button" class="mini secondary" data-action="attach" ${locked && 'disabled'}>Anexar NF</button>
+    ${isAdmin() && html`<button type="button" class="mini remove" data-action="remove">Excluir</button>`}`;
+}
+const attachmentLinks = (r) => r.attachments.map((a) => html`<a href="${a.url}" target="_blank" rel="noopener">📎 ${a.fileName.replace(/^\d+-[0-9a-f]{8}-/, '')}</a> `);
+const statusSelect = (r) => html`<select class="status" aria-label="Status de ${r.driverName}" ${(r.lockedForConferente || r.closedForConferente) && 'disabled'}>${statuses.map((s) => html`<option ${s === r.status && 'selected'}>${s}</option>`)}</select>`;
+function stageNote(r) {
+  let text = Rules.STAGES[r.stage] === r.status ? '' : Rules.STAGES[r.stage] || '';
+  if (r.exitMissing) text = 'Saída não registrada';
+  if (r.stage === 'saiu' && r.emptyExitReason) text = `Saiu sem carregar: ${r.emptyExitReason}`;
+  if (r.stage === 'bloqueado') text = r.blocks[0]?.reason || '';
+  return html`<small class="stage-note">${text}</small>`;
+}
+
+let lastRecords = '';
+function renderRecords() {
+  const list = visibleRecords();
+  const key = JSON.stringify([currentUser.role, list]);
+  if (key === lastRecords) return; // nada mudou: não fecha um seletor que a pessoa esteja usando
+  lastRecords = key;
+  setHtml($('records-body'), list.length ? list.map((r) => html`
+    <tr class="record-row" data-id="${r.id}">
+      <td>${brDay(r.operationDate)}</td><td>${r.driverId || '-'}</td>
+      <td class="driver-cell"><button type="button" class="driver-main" data-action="edit"><span class="${statusClass(r.status)}"></span>${r.driverName}</button><small class="driver-sub">NFs: ${Rules.invoiceLabel(r.invoiceNumber) || '-'} · Lacres: ${r.sealNumber || '-'}</small></td>
+      <td>${r.plate}</td><td>${r.trailerPlate || '-'}</td><td>${r.dock}</td><td>${r.team || '-'}</td><td>${statusSelect(r)}${stageNote(r)}</td>
+      <td><div class="actions">${actionButtons(r)}</div><small class="attachments">${attachmentLinks(r)}</small></td>
+    </tr>`) : html`<tr><td colspan="9" class="empty">Nenhum registro para este filtro.</td></tr>`);
+  setHtml($('mobile-cards'), list.length ? list.map((r) => html`
+    <article class="mobile-item" data-id="${r.id}">
+      <h4><span class="${statusClass(r.status)}"></span>${r.driverName} · ${r.plate}</h4>
+      <p>ID ${r.driverId || '-'} · Carreta ${r.trailerPlate || '-'} · Doca ${r.dock}</p>
+      <p>Equipe: ${r.team || '-'}</p><p>NFs: ${Rules.invoiceLabel(r.invoiceNumber) || '-'} · Lacres: ${r.sealNumber || '-'}</p>
+      ${statusSelect(r)}${stageNote(r)}<div class="actions">${actionButtons(r)}</div><small class="attachments">${attachmentLinks(r)}</small>
+    </article>`) : html`<p class="empty">Nenhum registro para este filtro.</p>`);
+}
+
+for (const container of [$('records-body'), $('mobile-cards')]) {
+  container.addEventListener('click', (e) => {
+    const action = e.target.closest('[data-action]')?.dataset.action;
+    const record = findRecord(e.target.closest('[data-id]')?.dataset.id);
+    if (!action || !record) return;
+    if (action === 'edit') openRecordDialog(record);
+    if (action === 'history') attempt(() => showHistory(record));
+    if (action === 'receipt') download(`/records/${record.id}/receipt`);
+    if (action === 'attach') { attachTargetId = record.id; $('attachment-input').click(); }
+    if (action === 'remove' && confirm(`Excluir o registro de ${recordLabel(record)}, com histórico e anexos? Não é possível desfazer.`)) {
+      attempt(() => submit(`/records/${record.id}`, 'DELETE', {}, `Excluir ${recordLabel(record)}`));
+    }
+  });
+  container.addEventListener('change', async (e) => {
+    const record = findRecord(e.target.closest('[data-id]')?.dataset.id);
+    if (!record || !e.target.matches('.status')) return;
+    const saved = await changeStatus(record, e.target.value);
+    if (!saved) { lastRecords = ''; render(); } // volta o seletor para o valor real
   });
 }
 
-async function editRecord(id) {
-  const r = records.find((x) => x.id === id);
-  if (!r) return;
-  const isAdmin = currentUser?.role === 'admin';
-  const payload = {
-    driverId: normalizeDriverId(prompt('ID de controle do motorista:', r.driverId || '')),
-    driverName: prompt('Motorista:', r.driverName),
-    plate: prompt('Placa do cavalo:', r.plate),
-    trailerPlate: prompt('Placa da carreta:', r.trailerPlate || ''),
-    dock: prompt('Doca:', r.dock || ''),
-    team: prompt('Equipe (até 4 nomes):', r.team || ''),
-    status: prompt('Status:', r.status),
-    operationDate: prompt('Data YYYY-MM-DD:', r.operationDate),
-    invoiceNumber: prompt('Notas fiscais (NFs):', r.invoiceNumber || ''),
-    sealNumber: prompt('Lacres:', r.sealNumber || ''),
-  };
-  if (isAdmin) {
-    payload.carrier = prompt('Transportadora:', r.carrier || '');
-    payload.client = prompt('Cliente:', r.client || '');
-    payload.document = prompt('Documento:', r.document || '');
-    payload.notes = prompt('Observações:', r.notes || '');
+let editing = null;
+function openRecordDialog(record) {
+  const value = (f) => (TIMING_FIELDS.includes(f) ? toLocalInput(record[f]) : String(record[f] ?? ''));
+  editing = { record, initial: {} };
+  setHtml($('record-fields'), [...EDIT_FIELDS.filter((f) => isAdmin() || !ADMIN_FIELDS.includes(f)).map((f) => {
+    const off = record.lockedForConferente && !OPERATION_FIELDS.includes(f) && 'disabled';
+    editing.initial[f] = value(f);
+    if (f === 'notes') return html`<label class="wide">${FIELD_LABELS[f]}<textarea name="${f}" ${off}>${value(f)}</textarea></label>`;
+    const type = TIMING_FIELDS.includes(f) ? 'datetime-local' : f === 'operationDate' ? 'date' : 'text';
+    return html`<label>${FIELD_LABELS[f]}<input name="${f}" type="${type}" value="${value(f)}" ${f === 'dock' && html`list="dock-options"`} ${off} /></label>`;
+  }), html`<fieldset class="checks wide"><legend>Conferência</legend>${checkboxes(Object.keys(Rules.CHECKS), record.checklist)}</fieldset>
+    <label class="check wide"><input type="checkbox" id="record-foreign" ${record.foreignPlate && 'checked'} ${record.lockedForConferente && 'disabled'} /> Placa estrangeira</label>`]);
+  $('record-title').textContent = recordLabel(record);
+  $('record-note').textContent = record.lockedForConferente ? 'Lançamento feito por administrador: você pode ajustar horários, conferência, notas e lacres.' : 'O status muda na lista ou em Pátio agora.';
+  $('record-error').textContent = '';
+  $('record-dialog').showModal();
+}
+$('record-cancel').addEventListener('click', () => $('record-dialog').close());
+
+onSubmit($('record-form'), async () => {
+  const { record, initial } = editing;
+  // Envia só o que mudou: não desfaz a edição que outra pessoa fez em outro campo.
+  const changes = {};
+  for (const el of $('record-form').querySelectorAll('[name]')) {
+    if (el.type !== 'checkbox' && !el.disabled && el.value !== initial[el.name]) changes[el.name] = TIMING_FIELDS.includes(el.name) ? toIso(el.value) : el.value;
   }
-  if (Object.values(payload).some((v) => v === null)) return;
-  await sendOrQueue(`/records/${id}`, 'PATCH', payload);
+  const checklist = Object.fromEntries(Object.entries(readChecks($('record-fields'), Object.keys(Rules.CHECKS))).filter(([flag, on]) => on !== Boolean(record.checklist[flag])));
+  if (Object.keys(checklist).length) changes.checklist = checklist;
+  if ($('record-foreign').checked !== Boolean(record.foreignPlate)) changes.foreignPlate = $('record-foreign').checked;
+  assertFields({ foreignPlate: $('record-foreign').checked, plate: changes.plate, trailerPlate: changes.trailerPlate, invoiceNumber: changes.invoiceNumber });
+  if (Object.keys(changes).length) await submit(`/records/${record.id}`, 'PATCH', changes, `Edição de ${recordLabel(record)}`);
+  $('record-dialog').close();
+}, textError('record-error'));
+
+async function showHistory(record) {
+  const history = await request(`/records/${record.id}/history`);
+  const show = (field, v) => {
+    if (v === null || v === undefined || v === '') return 'vazio';
+    if (typeof v === 'boolean') return v ? 'sim' : 'não';
+    if (typeof v === 'object') return Object.entries(v).filter(([, x]) => x).map(([k, x]) => Rules.CHECKS[k] || (x === true ? k : x)).join(', ') || 'vazio';
+    return TIMING_FIELDS.includes(field) ? brDateTime(v) : v;
+  };
+  openInfo(`Auditoria · ${recordLabel(record)}`, history.length ? html`<ol class="history">${history.map((h) => html`
+    <li><strong>${brDateTime(h.at)}</strong> · ${h.user} ${ACTION_LABELS[h.action] || h.action}
+      <ul>${(h.changes || []).map((c) => html`<li>${HISTORY_LABELS[c.field] || c.field}: ${h.action === 'updated' && html`${show(c.field, c.from)} → `}${show(c.field, c.to)}</li>`)}</ul></li>`)}</ol>` : 'Sem histórico.');
 }
 
-async function showHistory(id) {
-  const hist = await request(`/records/${id}/history`);
-  alert(hist.slice(0, 20).map((h) => `${new Date(h.at).toLocaleString('pt-BR')} · ${h.user} · ${h.action}`).join('\n') || 'Sem histórico');
+function openInfo(title, content) {
+  $('info-title').textContent = title;
+  setHtml($('info-body'), content);
+  if (!$('info-dialog').open) $('info-dialog').showModal();
 }
+$('info-close').addEventListener('click', () => $('info-dialog').close());
+
+for (const id of ['search', 'statusFilter', 'showReleased']) $(id).addEventListener('input', () => { if (overview) renderRecords(); });
+
+// --- dia e filtro por motorista ---------------------------------------------
+
+/** A data escolhida vale só para hoje: no dia seguinte o app abre no dia certo, e não no de ontem. */
+function restoreDay() {
+  const saved = JSON.parse(localStorage.getItem(DAY_KEY) || 'null');
+  showDay(saved?.on === currentDay && saved.date ? saved.date : currentDay);
+}
+/** Registros, relatórios e agenda mostram sempre o mesmo dia. */
+function showDay(day) {
+  for (const id of ['dayFilter', 'agendaDay', 'operationDate']) $(id).value = day;
+}
+for (const id of ['dayFilter', 'agendaDay']) {
+  $(id).addEventListener('change', () => {
+    showDay($(id).value || currentDay);
+    localStorage.setItem(DAY_KEY, JSON.stringify({ date: $('dayFilter').value, on: currentDay }));
+    reload();
+  });
+}
+
+setInterval(() => {
+  const today = localToday();
+  if (today !== currentDay) {
+    // Virou o dia com a tela aberta (TV, turno da noite): acompanha, se estava no dia atual.
+    for (const id of ['dayFilter', 'agendaDay', 'operationDate']) if ($(id).value === currentDay) $(id).value = today;
+    currentDay = today;
+    reload();
+  }
+  if (currentUser && !$('queue-box').classList.contains('hidden')) flushQueue();
+  if (currentUser && overview) renderYard(); // os tempos andam mesmo sem novidade do servidor
+}, 30000);
+
+document.querySelectorAll('.topic-driver-select').forEach((select) => select.addEventListener('change', () => {
+  selectedDriverId = select.value;
+  if (overview) render(); // resposta imediata; o restante vem filtrado do servidor
+  reload();
+}));
+
+// --- relatórios -------------------------------------------------------------
+
+const download = (path) => attempt(async () => {
+  const response = await call(path, { timeout: 60000 });
+  const name = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')?.[1] || 'patio';
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+});
+for (const [id, format] of [['exportCsvBtn', 'csv'], ['exportXlsBtn', 'xlsx'], ['exportPdfBtn', 'pdf']]) {
+  $(id).addEventListener('click', () => download(`/export?date=${$('dayFilter').value}&format=${format}`));
+}
+$('exportAllXlsBtn').addEventListener('click', () => download('/export-all?format=xlsx'));
+$('exportAllPdfBtn').addEventListener('click', () => download('/export-all?format=pdf'));
+
+/** Abre a conferência da etapa já com o horário digitado aqui. */
+async function launchTime(action, inputId) {
+  const record = findRecord($('reportRecordId').value);
+  if (!record) { toast('Selecione um registro.', 'error'); return; }
+  if (await action(record, $(inputId).value)) $(inputId).value = '';
+}
+$('startReportTimeBtn').addEventListener('click', () => launchTime(startLoading, 'reportLoadStart'));
+$('finishReportTimeBtn').addEventListener('click', () => launchTime(finishLoading, 'reportLoadEnd'));
+
+$('quickRejectBtn').addEventListener('click', async () => {
+  const record = findRecord($('reportRecordId').value);
+  if (!record) { toast('Selecione um registro para marcar a carreta recusada.', 'error'); return; }
+  const saved = await attempt(() => submit('/incidents', 'POST', {
+    id: uuid(), type: 'carreta recusada', description: `Carreta recusada na doca ${record.dock || '-'} (${record.driverName})`, trailerPlate: record.trailerPlate, severity: 'alta',
+  }, `Carreta recusada ${record.trailerPlate}`));
+  if (saved && !saved.queued) toast('Carreta recusada registrada.');
+});
+
+const stat = (value, label) => html`<div class="stat"><strong>${value}</strong><span>${label}</span></div>`;
 
 function renderDashboard() {
-  const counters = statuses.reduce((a, s) => ({ ...a, [s]: 0 }), { Total: records.length });
-  records.forEach((r) => counters[r.status] = (counters[r.status] || 0) + 1);
-  dashboard.innerHTML = Object.entries(counters).map(([k, v]) => `<div class="stat"><strong>${v}</strong><span>${k}</span></div>`).join('');
+  const list = driverRecords();
+  setHtml($('dashboard'), [stat(list.length, 'Total'), ...statuses.map((s) => stat(list.filter((r) => r.status === s).length, s))]);
 }
 
 function renderReports() {
-  reportsBox.innerHTML = reports ? `
-    <div class="stat"><strong>${reports.byTurn.Manhã}</strong><span>Turno manhã</span></div>
-    <div class="stat"><strong>${reports.byTurn.Tarde}</strong><span>Turno tarde</span></div>
-    <div class="stat"><strong>${reports.byTurn.Noite}</strong><span>Turno noite</span></div>
-    <div class="stat"><strong>${reports.avgQueueToLoadMin} min</strong><span>Chegada até carga</span></div>
-    <div class="stat"><strong>${reports.avgLoadDurationMin} min</strong><span>Duração média de carregamento</span></div>
-  ` : '';
-  const reportRecords = selectedDriverKey ? records.filter((r) => driverKey(r) === selectedDriverKey) : records;
-  reportRecordId.innerHTML = `<option value="">Selecione a carreta</option>` + reportRecords.map((r) => `<option value="${r.id}">${r.driverId || '-'} · ${r.driverName} · ${r.plate}/${r.trailerPlate || '-'}</option>`).join('');
-  const timingRows = reportRecords.map((r) => {
-    const start = r.loadingStartedAt ? new Date(r.loadingStartedAt).toLocaleString('pt-BR') : '-';
-    const end = r.releasedAt ? new Date(r.releasedAt).toLocaleString('pt-BR') : '-';
-    const duration = (r.loadingStartedAt && r.releasedAt)
-      ? `${Math.max(0, Math.round((new Date(r.releasedAt) - new Date(r.loadingStartedAt)) / 60000))} min`
-      : '-';
-    return `<div class="list-item"><strong>${r.driverName}</strong> · ${r.plate}/${r.trailerPlate || '-'}<br/>Início: ${start} · Finalização: ${end} · Duração: ${duration}</div>`;
-  }).join('');
-  reportTimesList.innerHTML = timingRows || '<div class="list-item">Sem horários lançados.</div>';
+  const { reports } = overview;
+  setHtml($('reports'), [
+    stat(reports.byTurn.Manhã, 'Turno manhã'), stat(reports.byTurn.Tarde, 'Turno tarde'), stat(reports.byTurn.Noite, 'Turno noite'),
+    stat(duration(reports.avgQueueToLoadMin), 'Chegada até carga (média)'), stat(duration(reports.avgLoadDurationMin), 'Duração do carregamento (média)'),
+  ]);
+  const list = driverRecords();
+  const select = $('reportRecordId');
+  const chosen = select.value; // a lista é refeita a cada atualização; mantém a escolha
+  setHtml(select, [html`<option value="">Selecione a carreta</option>`, ...list.map((r) => html`<option value="${r.id}">${r.driverId || '-'} · ${r.driverName} · ${r.plate}/${r.trailerPlate || '-'}</option>`)]);
+  select.value = list.some((r) => r.id === chosen) ? chosen : '';
+  setHtml($('report-times-list'), list.length ? list.map((r) => {
+    const minutes = r.loadingStartedAt && r.releasedAt ? Math.max(0, Math.round((new Date(r.releasedAt) - new Date(r.loadingStartedAt)) / 60000)) : null;
+    return html`<div class="list-item"><strong>${r.driverName}</strong> · ${r.plate}/${r.trailerPlate || '-'}<br>Início: ${brDateTime(r.loadingStartedAt)} · Finalização: ${brDateTime(r.releasedAt)} · Duração: ${minutes === null ? '-' : duration(minutes)}</div>`;
+  }) : html`<div class="list-item">Sem horários lançados.</div>`);
 }
+
+const ALERT_TEXT = { fila: 'na fila', doca: 'em carregamento', patio: 'no pátio', saida: 'liberado, sem registrar a saída', bloqueio: 'bloqueado' };
+const alertText = (a) => {
+  if (a.type !== 'estadia') return html`${duration(a.waitingMin)} ${ALERT_TEXT[a.type]}${a.limitMin > 0 && html` <small>limite ${duration(a.limitMin)}</small>`}`;
+  const left = a.limitMin - a.waitingMin;
+  return left > 0 ? html`<b>faltam ${duration(left)} para o limite legal de 5 h</b>` : html`<b>${duration(-left)} acima do limite legal de 5 h</b>`;
+};
+function renderAlerts() {
+  const { alerts } = overview;
+  document.querySelectorAll('.alerts-box').forEach((box) => {
+    box.classList.toggle('hidden', !alerts.length);
+    setHtml(box, html`<strong>⏱ ${alerts.length} ${alerts.length === 1 ? 'alerta' : 'alertas'} de tempo</strong>
+      <ul>${alerts.slice(0, 12).map((a) => html`<li><b>${a.driverName}</b> (${a.plate}) · doca ${a.dock || '-'}: ${alertText(a)}</li>`)}</ul>
+      ${alerts.length > 12 && html`<small>e mais ${alerts.length - 12}.</small>`}`);
+  });
+}
+
+// --- ocorrências ------------------------------------------------------------
+
+onSubmit($('occurrence-form'), async () => {
+  const id = uuid();
+  const type = $('occurrenceType').value;
+  const saved = await submit('/incidents', 'POST', { id, type, description: $('occurrenceDescription').value.trim(), trailerPlate: normId($('occurrenceTrailerPlate').value), severity: 'media' }, `Ocorrência: ${type}`);
+  const photo = isAdmin() && $('occurrencePhoto').files?.[0];
+  if (photo) await attempt(() => sendFile(`/incidents/${id}/photos`, photo, photo.name, `Foto da ocorrência: ${type}`));
+  if (!saved.queued) toast('Ocorrência registrada.');
+  $('occurrence-form').reset();
+}, toastError);
+
+const repeats = (list) => list.reduce((sum, i) => sum + i.repeatCount, 0);
 
 function renderOccurrences() {
-  const occ = (incidents || []).slice(0, 40);
-  occurrenceList.innerHTML = occ.length
-    ? occ.map((i) => {
-      const photos = (i.photos || []).map((p) => `<a href="${p.url}" target="_blank">📷 ${p.fileName}</a>`).join(' · ') || 'Sem fotos';
-      const repeats = Number(i.repeatCount || 1);
-      const repeatTag = repeats > 1 ? ` · repetido ${repeats}x` : '';
-      const trailer = i.trailerPlate ? `<br/>Carreta: ${i.trailerPlate}` : '';
-      return `<div class="list-item"><strong>${i.type}</strong>${repeatTag} · ${new Date(i.createdAt).toLocaleString('pt-BR')}<br/>${i.description || 'Sem descrição'}${trailer}<br/>${photos}</div>`;
-    }).join('')
-    : '<div class="list-item">Sem ocorrências registradas.</div>';
-}
-
-function renderOccurrenceAlerts() {
-  const rejected = (incidents || []).filter((i) => String(i.type || '').toLowerCase() === 'carreta recusada');
-  const blocked = (incidents || []).filter((i) => String(i.type || '').toLowerCase() === 'carreta bloqueada');
-
-  if (!rejected.length) {
-    rejectedTrailerCardOccurrence.classList.add('hidden');
-    rejectedTrailerCardOccurrence.innerHTML = '';
-  } else {
-    const lastRejected = rejected[0];
-    const repeats = rejected.reduce((acc, item) => acc + Number(item.repeatCount || 1), 0);
-    const text = `<strong>🚫 Carreta recusada:</strong> ${repeats} registro(s) consolidado(s). Última: ${lastRejected.trailerPlate || '-'} · ${lastRejected.description || 'Sem descrição'} · ${new Date(lastRejected.createdAt).toLocaleString('pt-BR')}`;
-    rejectedTrailerCardOccurrence.classList.remove('hidden');
-    rejectedTrailerCardOccurrence.innerHTML = text;
-  }
-
-  if (!blocked.length) {
-    blockedTrailerCardOccurrence.classList.add('hidden');
-    blockedTrailerCardOccurrence.innerHTML = '';
-  } else {
-    const lastBlocked = blocked[0];
-    const repeats = blocked.reduce((acc, item) => acc + Number(item.repeatCount || 1), 0);
-    const text = `<strong>⛔ Carreta bloqueada:</strong> ${repeats} registro(s) consolidado(s). Última: ${lastBlocked.trailerPlate || '-'} · ${lastBlocked.description || 'Sem descrição'} · ${new Date(lastBlocked.createdAt).toLocaleString('pt-BR')}`;
-    blockedTrailerCardOccurrence.classList.remove('hidden');
-    blockedTrailerCardOccurrence.innerHTML = text;
+  const { incidents } = overview;
+  setHtml($('occurrence-list'), incidents.length ? incidents.slice(0, 40).map((i) => html`
+    <div class="list-item"><strong>${i.type}</strong>${i.repeatCount > 1 && ` · repetido ${i.repeatCount}x`} · ${brDateTime(i.createdAt)} · ${i.createdBy}<br>${i.description || 'Sem descrição'}
+      ${i.trailerPlate && html`<br>Carreta: ${i.trailerPlate}`}<br>${i.photos.length ? i.photos.map((p, n) => html`<a href="${p.url}" target="_blank" rel="noopener">📷 Foto ${n + 1}</a> `) : 'Sem fotos'}</div>`)
+    : html`<div class="list-item">Sem ocorrências registradas.</div>`);
+  for (const [id, type, title] of [['rejectedTrailerCardOccurrence', 'carreta recusada', '🚫 Carreta recusada:'], ['blockedTrailerCardOccurrence', 'carreta bloqueada', '⛔ Carreta bloqueada:']]) {
+    const list = incidents.filter((i) => i.type.toLowerCase() === type);
+    $(id).classList.toggle('hidden', !list.length);
+    if (list.length) setHtml($(id), html`<strong>${title}</strong> ${repeats(list)} registro(s). Última: ${list[0].trailerPlate || '-'} · ${list[0].description || 'Sem descrição'} · ${brDateTime(list[0].createdAt)}`);
   }
 }
 
-function monthlyPerformance(recordsList) {
-  const byMonth = {};
-  for (const rec of recordsList || []) {
-    const d = String(rec.operationDate || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
-    const month = d.slice(0, 7);
-    if (!byMonth[month]) byMonth[month] = { month, total: 0, released: 0 };
-    byMonth[month].total += 1;
-    if (rec.status === 'Liberado') byMonth[month].released += 1;
-  }
-  return Object.values(byMonth)
-    .map((m) => ({ ...m, rendimento: m.total ? Math.round((m.released / m.total) * 100) : 0 }))
-    .sort((a, b) => a.month.localeCompare(b.month));
+// --- painel TV --------------------------------------------------------------
+
+const PALETTE = ['#b50918', '#ff7a00', '#f0b429', '#9bc53d', '#2ec4b6', '#2d9cdb', '#6f52c1', '#c147a3', '#ef476f', '#f9844a', '#4cc9f0', '#43aa8b'];
+
+function slicePath(start, end) {
+  const at = (angle) => `${110 + 92 * Math.cos(angle)} ${110 + 92 * Math.sin(angle)}`;
+  return `M 110 110 L ${at(start)} A 92 92 0 ${end - start > Math.PI ? 1 : 0} 1 ${at(end)} Z`;
 }
 
-function dailyPerformance(recordsList, monthKey) {
-  const byDay = {};
-  for (const rec of recordsList || []) {
-    const d = String(rec.operationDate || '').slice(0, 10);
-    if (!d.startsWith(monthKey)) continue;
-    if (!byDay[d]) byDay[d] = { day: d, total: 0, released: 0 };
-    byDay[d].total += 1;
-    if (rec.status === 'Liberado') byDay[d].released += 1;
-  }
-  return Object.values(byDay)
-    .map((d) => ({ ...d, pending: Math.max(0, d.total - d.released), rendimento: d.total ? Math.round((d.released / d.total) * 100) : 0 }))
-    .sort((a, b) => a.day.localeCompare(b.day));
-}
-
-function renderTvBars(container, items, onClick, activeKey) {
-  if (!container) return;
-  if (!items.length) {
-    container.innerHTML = '<div class="tv-empty">Sem dados para exibir gráfico.</div>';
-    return;
-  }
-
-  const maxValue = Math.max(...items.map((item) => item.total || 0), 1);
-  const guideSteps = 5;
-  const guides = Array.from({ length: guideSteps + 1 }, (_, idx) => Math.round((maxValue / guideSteps) * idx));
-
-  const rows = items.map((item) => {
-    const key = item.month || item.day;
-    const label = item.month
-      ? item.month.split('-').reverse().join('/')
-      : item.day.split('-').reverse().join('/');
-    const isActive = activeKey && activeKey === key;
-    const releasedWidth = Math.max(2, Math.round(((item.released || 0) / maxValue) * 100));
-    const pendingWidth = Math.max(2, Math.round(((item.pending || 0) / maxValue) * 100));
-
-    return `<button type="button" class="tv-hrow ${isActive ? 'active' : ''}" data-key="${key}"><span class="tv-hlabel">${label}</span><div class="tv-hbars"><div class="tv-hbar released" style="width:${releasedWidth}%" title="Liberados: ${item.released || 0}"></div><div class="tv-hbar pending" style="width:${pendingWidth}%" title="Pendentes: ${item.pending || 0}"></div></div><span class="tv-hvalue">${item.rendimento}%</span></button>`;
-  }).join('');
-
-  container.innerHTML = `<div class="tv-hchart"><div class="tv-hguides">${guides.map((value) => `<span>${value}</span>`).join('')}</div><div class="tv-hlegend"><span><i class="dot released"></i>Liberados</span><span><i class="dot pending"></i>Pendentes</span><span><i class="dot rendimento"></i>Rendimento</span></div>${rows}</div>`;
-
-  if (onClick) {
-    container.querySelectorAll('.tv-hrow').forEach((el) => {
-      el.addEventListener('click', () => onClick(el.dataset.key));
-    });
-  }
-}
-
-
-function monthColor(index) {
-  const palette = ['#b50918', '#ff7a00', '#f0b429', '#9bc53d', '#2ec4b6', '#2d9cdb', '#6f52c1', '#c147a3', '#ef476f', '#f9844a', '#4cc9f0', '#43aa8b'];
-  return palette[index % palette.length];
-}
-
-function polarToCartesian(cx, cy, r, angleRad) {
-  return {
-    x: cx + (r * Math.cos(angleRad)),
-    y: cy + (r * Math.sin(angleRad)),
-  };
-}
-
-function pieSlicePath(cx, cy, r, startAngle, endAngle) {
-  const start = polarToCartesian(cx, cy, r, startAngle);
-  const end = polarToCartesian(cx, cy, r, endAngle);
-  const largeArcFlag = endAngle - startAngle > Math.PI ? 1 : 0;
-  return `M ${cx} ${cy} L ${start.x} ${start.y} A ${r} ${r} 0 ${largeArcFlag} 1 ${end.x} ${end.y} Z`;
-}
-
-function renderMonthPie(container, items, activeKey, onSelect) {
-  if (!container) return;
-  if (!items.length) {
-    container.innerHTML = '<div class="tv-empty">Sem dados para exibir gráfico.</div>';
-    return;
-  }
-
-  const total = items.reduce((acc, item) => acc + item.total, 0) || 1;
-  const cx = 110;
-  const cy = 110;
-  const radius = 92;
-  let current = -Math.PI / 2;
-
-  const slices = items.map((item, idx) => {
-    const angle = ((item.total || 0) / total) * Math.PI * 2;
-    const start = current;
-    const end = current + angle;
-    current = end;
-    return {
-      ...item,
-      color: monthColor(idx),
-      path: pieSlicePath(cx, cy, radius, start, end),
-      share: Math.round(((item.total || 0) / total) * 100),
-      active: item.month === activeKey,
-    };
+function renderMonths({ months, month }) {
+  if (!months.length) { setHtml($('monthPerformanceChart'), html`<div class="tv-empty">Sem dados para exibir gráfico.</div>`); return; }
+  const total = months.reduce((sum, m) => sum + m.total, 0);
+  let angle = -Math.PI / 2;
+  const slices = months.map((m, i) => {
+    const start = angle;
+    angle += (m.total / total) * Math.PI * 2;
+    return { ...m, color: PALETTE[i % PALETTE.length], path: slicePath(start, angle), active: m.month === month && 'active', share: Math.round((m.total / total) * 100) };
   });
+  // Um mês só ocupa o círculo inteiro, e um arco de 360° não desenha nada em SVG.
+  const shapes = slices.length === 1
+    ? html`<circle class="tv-pie-slice active" data-key="${slices[0].month}" cx="110" cy="110" r="92" fill="${slices[0].color}"></circle>`
+    : slices.map((s) => html`<path class="tv-pie-slice ${s.active}" data-key="${s.month}" d="${s.path}" fill="${s.color}"></path>`);
+  setHtml($('monthPerformanceChart'), html`<svg viewBox="0 0 220 220" class="tv-pie-svg" role="img" aria-label="Participação de cada mês nos registros">${shapes}</svg>
+    <div class="tv-pie-legend">${slices.map((s) => html`<button type="button" class="tv-pie-item ${s.active}" data-key="${s.month}"><span class="tv-pie-dot" style="background:${s.color}"></span><span class="tv-pie-text">${brDay(s.month)} · ${s.released}/${s.total} liberados (${s.rendimento}%) · ${s.share}% dos registros</span></button>`)}</div>`);
+}
+$('monthPerformanceChart').addEventListener('click', (e) => {
+  const key = e.target.closest('[data-key]')?.dataset.key;
+  if (key) { selectedMonth = key; reload(); }
+});
 
-  const svg = `<svg viewBox="0 0 220 220" class="tv-pie-svg" aria-label="Gráfico de pizza por mês">${slices.map((sli) => `<path class="tv-pie-slice ${sli.active ? 'active' : ''}" data-key="${sli.month}" d="${sli.path}" fill="${sli.color}"></path>`).join('')}</svg>`;
-  const legend = `<div class="tv-pie-legend">${slices.map((sli) => `<button type="button" class="tv-pie-item ${sli.active ? 'active' : ''}" data-key="${sli.month}"><span class="tv-pie-dot" style="background:${sli.color}"></span><span class="tv-pie-text">${sli.month.split('-').reverse().join('/')} · participação ${sli.share}% · rendimento ${sli.rendimento}%</span></button>`).join('')}</div>`;
-
-  container.innerHTML = `${svg}${legend}`;
-
-  container.querySelectorAll('[data-key]').forEach((el) => {
-    el.addEventListener('click', () => onSelect(el.dataset.key));
-  });
+function renderDays({ days, month }) {
+  $('dayPerformanceTitle').textContent = month ? `Rendimento diário de ${brDay(month)}` : 'Rendimento diário do mês selecionado';
+  if (!days.length) { setHtml($('dayPerformanceChart'), html`<div class="tv-empty">Sem dados para exibir gráfico.</div>`); return; }
+  const max = Math.max(...days.map((d) => d.total));
+  const bar = (kind, label, value) => html`<div class="tv-hbar ${kind}" style="width:${(value / max) * 100}%" title="${label}: ${value}"></div>`;
+  setHtml($('dayPerformanceChart'), html`<div class="tv-hchart">
+    <div class="tv-hlegend"><span><i class="dot released"></i>Liberados</span><span><i class="dot pending"></i>Pendentes</span><span>% = rendimento do dia</span></div>
+    ${days.map((d) => html`<div class="tv-hrow"><span class="tv-hlabel">${brDay(d.day)}</span><div class="tv-hbars">${bar('released', 'Liberados', d.released)}${bar('pending', 'Pendentes', d.pending)}</div><span class="tv-hvalue">${d.released}/${d.total} · ${d.rendimento}%</span></div>`)}</div>`);
 }
 
-function renderTvPerformance() {
-  const monthData = monthlyPerformance(allRecordsCache);
-  if (!monthData.length) {
-    selectedMonthKey = '';
-    renderMonthPie(monthPerformanceChart, [], '', () => {});
-    renderTvBars(dayPerformanceChart, [], null, '');
-    if (dayPerformanceTitle) dayPerformanceTitle.textContent = 'Rendimento diário do mês selecionado';
-    return;
-  }
-
-  if (!selectedMonthKey || !monthData.some((m) => m.month === selectedMonthKey)) {
-    selectedMonthKey = monthData[monthData.length - 1].month;
-  }
-
-  renderMonthPie(monthPerformanceChart, monthData, selectedMonthKey, (month) => {
-    selectedMonthKey = month;
-    renderTvPerformance();
-  });
-
-  const days = dailyPerformance(allRecordsCache, selectedMonthKey);
-  renderTvBars(dayPerformanceChart, days, null, '');
-  if (dayPerformanceTitle) {
-    const [y, m] = selectedMonthKey.split('-');
-    dayPerformanceTitle.textContent = `Rendimento diário de ${m}/${y}`;
-  }
+function renderDocks() {
+  const { docks } = overview;
+  const max = Math.max(1, ...docks.map((d) => d.total));
+  setHtml($('dockBoard'), docks.length ? docks.map((d) => html`<div class="dock-card"><h4>Doca ${d.dock}</h4><div class="bar"><span style="width:${(d.total / max) * 100}%"></span></div>
+    <p>Caminhões: ${d.total} · Fila: ${d.fila} · Sem início: ${d.semMovimento}</p><p>Equipes: ${d.equipes.map((e) => `${e.name} (${e.qty})`).join(', ')}</p></div>`) : html`<div class="tv-empty">Sem dados de docas.</div>`);
 }
 
-function renderDockBoard() {
-  dockBoard.innerHTML = (docks || []).length ? docks.map((d) => {
-    const teams = d.equipes.map((e) => `${e.name} (${e.qty})`).join(', ');
-    return `<div class="dock-card"><h4>${d.dock}</h4><div class="bar"><span style="width:${Math.min(100, d.total * 14)}%"></span></div><p>Fila: ${d.fila} · Sem movimento: ${d.semMovimento}</p><p>Equipes: ${teams || 'Sem equipe'}</p></div>`;
-  }).join('') : '<div class="ok">Sem dados de docas.</div>';
-}
-
-function toLocalInput(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const offset = d.getTimezoneOffset() * 60000;
-  return new Date(d.getTime() - offset).toISOString().slice(0, 16);
-}
-
-function recordDetailsHtml(r) {
-  const isAdmin = currentUser?.role === 'admin';
-  const locked = r.lockedForConferente ? 'disabled' : '';
-  return `
-    <div class="record-details-panel ${r.lockedForConferente ? 'locked' : ''}">
-      <h4>Detalhes do motorista</h4>
-      <div class="record-details-grid">
-        <label>ID motorista<input data-field="driverId" value="${r.driverId || ''}" ${locked} /></label>
-        <label>Motorista<input data-field="driverName" value="${r.driverName || ''}" ${locked} /></label>
-        <label>Placa cavalo<input data-field="plate" value="${r.plate || ''}" ${locked} /></label>
-        <label>Placa carreta<input data-field="trailerPlate" value="${r.trailerPlate || ''}" ${locked} /></label>
-        <label>Doca<input data-field="dock" value="${r.dock || ''}" ${locked} /></label>
-        <label>Equipe<input data-field="team" value="${r.team || ''}" ${locked} /></label>
-        <label>Status
-          <select data-field="status" ${locked}>${statuses.map((st) => `<option ${st === r.status ? 'selected' : ''}>${st}</option>`).join('')}</select>
-        </label>
-        <label>Data operação<input type="date" data-field="operationDate" value="${r.operationDate || ''}" ${locked} /></label>
-        <label>NFs<input data-field="invoiceNumber" value="${r.invoiceNumber || ''}" ${locked} /></label>
-        <label>Lacres<input data-field="sealNumber" value="${r.sealNumber || ''}" ${locked} /></label>
-        <label>Início carga<input type="datetime-local" data-field="loadingStartedAt" value="${toLocalInput(r.loadingStartedAt)}" ${locked} /></label>
-        <label>Finalização<input type="datetime-local" data-field="releasedAt" value="${toLocalInput(r.releasedAt)}" ${locked} /></label>
-        <label>Chegada<input type="datetime-local" data-field="arrivalTime" value="${toLocalInput(r.arrivalTime)}" ${locked} /></label>
-        <label>Saída<input type="datetime-local" data-field="exitTime" value="${toLocalInput(r.exitTime)}" ${locked} /></label>
-        ${isAdmin ? `<label>Transportadora<input data-field="carrier" value="${r.carrier || ''}" /></label>` : ''}
-        ${isAdmin ? `<label>Cliente<input data-field="client" value="${r.client || ''}" /></label>` : ''}
-        ${isAdmin ? `<label>Documento<input data-field="document" value="${r.document || ''}" /></label>` : ''}
-        ${isAdmin ? `<label>Observações<textarea data-field="notes">${r.notes || ''}</textarea></label>` : ''}
-      </div>
-      <div class="actions">
-        <button class="mini save-details" data-id="${r.id}" ${locked}>Salvar edição</button>
-        <button class="mini secondary close-details" data-id="${r.id}">Fechar</button>
-      </div>
-      ${r.lockedForConferente ? '<small>Registro de admin: conferente não pode editar campos gerais.</small>' : ''}
-    </div>
-  `;
-}
-
-function renderRecords() {
-  const list = visibleRecords();
-  recordsBody.innerHTML = '';
-  mobileCards.innerHTML = '';
-  for (const r of list) {
-    const attachments = (r.attachments || []).map((a) => `<a href="${a.url}" target="_blank">${a.fileName}</a>`).join(' | ') || '-';
-    const row = document.createElement('tr');
-    row.className = 'record-row';
-    row.innerHTML = `<td>${r.operationDate}</td><td>${r.driverId || '-'}</td><td class="driver-cell"><div class="driver-main toggle-details" data-id="${r.id}"><span class="${statusClass(r.status)}"></span>${r.driverName}</div><small class="driver-sub">NFs: ${r.invoiceNumber || '-'} · Lacres: ${r.sealNumber || '-'}</small></td><td>${r.plate}</td><td>${r.trailerPlate || '-'}</td><td>${r.dock}</td><td>${r.team || '-'}</td><td><select class="status" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>${statuses.map((s2) => `<option ${s2===r.status?'selected':''}>${s2}</option>`).join('')}</select></td><td class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}<small>${attachments}</small></td>`;
-    recordsBody.appendChild(row);
-
-    const detailsRow = document.createElement('tr');
-    detailsRow.className = 'details-row';
-    detailsRow.dataset.id = r.id;
-    detailsRow.innerHTML = `<td colspan="9"><div class="details-wrap">${recordDetailsHtml(r)}</div></td>`;
-    recordsBody.appendChild(detailsRow);
-
-    const card = document.createElement('article');
-    card.className = 'mobile-item';
-    card.innerHTML = `<h4><span class="${statusClass(r.status)}"></span>${r.driverName} · ${r.plate}</h4><p>ID motorista: ${r.driverId || '-'}</p><p>Carreta: ${r.trailerPlate || '-'}</p><p>Doca: ${r.dock}</p><p>Equipe: ${r.team || '-'}</p><p>Status: ${r.status}</p><p>NFs: ${r.invoiceNumber || '-'}</p><p>Lacres: ${r.sealNumber || '-'}</p><div class="actions"><button class="mini edit" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Editar</button><button class="mini secondary history" data-id="${r.id}">Auditoria</button><button class="mini secondary attach" data-id="${r.id}" ${r.lockedForConferente ? 'disabled' : ''}>Anexar NF</button>${currentUser.role==='admin'?`<button class="mini remove" data-id="${r.id}">Excluir</button>`:''}</div>`;
-    mobileCards.appendChild(card);
-  }
-
-  document.querySelectorAll('.status').forEach((el) => el.addEventListener('change', () => sendOrQueue(`/records/${el.dataset.id}`, 'PATCH', { status: el.value })));
-  document.querySelectorAll('.edit').forEach((el) => el.addEventListener('click', () => editRecord(el.dataset.id)));
-  document.querySelectorAll('.history').forEach((el) => el.addEventListener('click', () => showHistory(el.dataset.id)));
-  document.querySelectorAll('.attach').forEach((el) => el.addEventListener('click', () => { attachTargetId = el.dataset.id; attachmentInput.click(); }));
-  document.querySelectorAll('.remove').forEach((el) => el.addEventListener('click', async () => { if (!confirm('Excluir?')) return; await sendOrQueue(`/records/${el.dataset.id}`, 'DELETE', {}); }));
-
-  document.querySelectorAll('.toggle-details').forEach((el) => el.addEventListener('click', () => {
-    const row = document.querySelector(`.details-row[data-id="${el.dataset.id}"]`);
-    if (row) row.classList.toggle('open');
-  }));
-  document.querySelectorAll('.close-details').forEach((el) => el.addEventListener('click', () => {
-    const row = document.querySelector(`.details-row[data-id="${el.dataset.id}"]`);
-    if (row) row.classList.remove('open');
-  }));
-  document.querySelectorAll('.save-details').forEach((btn) => btn.addEventListener('click', async () => {
-    const row = document.querySelector(`.details-row[data-id="${btn.dataset.id}"]`);
-    if (!row) return;
-    const payload = {};
-    row.querySelectorAll('[data-field]').forEach((field) => {
-      const key = field.dataset.field;
-      let val = field.value;
-      if (['driverId', 'plate', 'trailerPlate'].includes(key)) val = String(val).trim().toUpperCase();
-      if (['loadingStartedAt', 'releasedAt', 'arrivalTime', 'exitTime'].includes(key)) val = toIso(val);
-      payload[key] = val;
-    });
-    await sendOrQueue(`/records/${btn.dataset.id}`, 'PATCH', payload);
-    row.classList.remove('open');
-  }));
+function renderDriverSelects() {
+  const options = [html`<option value="">Todos os IDs</option>`, ...overview.drivers.map((d) => html`<option value="${d.id}">${d.id} · ${d.driverName || 'Motorista sem nome'}</option>`)];
+  document.querySelectorAll('.topic-driver-select').forEach((select) => { setHtml(select, options); select.value = selectedDriverId; });
 }
 
 function render() {
-  syncTopicDriverSelects();
+  document.querySelectorAll('.day-label').forEach((el) => { el.textContent = brDay(overview.date); });
+  renderDriverSelects();
   renderDashboard();
-  renderReports();
-  renderDockBoard();
+  renderAlerts();
   renderRecords();
+  renderReports();
   renderOccurrences();
-  renderOccurrenceAlerts();
-  renderTvPerformance();
+  renderMonths(overview.performance);
+  renderDays(overview.performance);
+  renderDocks();
+  renderYard();
+  renderAgenda();
+  renderIndicators();
+}
+$('tvAutoRefresh').addEventListener('change', setupTvRefresh);
+
+// --- administração ----------------------------------------------------------
+
+async function loadAdmin() {
+  const [users, settings] = await Promise.all([request('/admin/users'), request('/admin/settings')]);
+  renderSettings(settings);
+  const order = (u) => (u.pending ? 0 : u.active ? 1 : 2);
+  setHtml($('users-list'), users.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name, 'pt-BR')).map((u) => html`
+    <div class="list-item user-item ${u.pending && 'pending'}" data-id="${u.id}" data-name="${u.name}">
+      <div><strong>${u.name}</strong> · ${u.username}<br><small>${u.pending ? 'Aguardando aprovação' : u.active ? (u.mustChangePassword ? 'Ativo · vai trocar a senha no próximo acesso' : 'Ativo') : 'Acesso desativado'}</small></div>
+      <div class="actions">${u.pending
+    ? html`<button type="button" class="mini" data-user="approve">Aprovar</button><button type="button" class="mini remove" data-user="refuse">Recusar</button>`
+    : html`<select class="mini" data-user="role" aria-label="Perfil de ${u.name}"><option value="conferente">Conferente</option><option value="admin" ${u.role === 'admin' && 'selected'}>Administrador</option></select>
+        <button type="button" class="mini secondary" data-user="reset">Nova senha</button>
+        <button type="button" class="mini ${u.active ? 'remove' : 'secondary'}" data-user="${u.active ? 'disable' : 'enable'}">${u.active ? 'Desativar' : 'Reativar'}</button>`}</div>
+    </div>`));
 }
 
-
-const driverIdInput = document.getElementById('driverId');
-if (driverIdInput) {
-  driverIdInput.addEventListener('input', syncDriverNameById);
-  driverIdInput.addEventListener('blur', syncDriverNameById);
+function temporaryPassword() {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789'; // sem caracteres que se confundem (l/1, o/0)
+  return Array.from(crypto.getRandomValues(new Uint8Array(10)), (n) => alphabet[n % alphabet.length]).join('');
 }
+const showPassword = (name, password) => openInfo('Senha provisória', html`<p>Entregue esta senha a <strong>${name}</strong>. Ela só aparece agora e será trocada no primeiro acesso.</p><p class="temp-password">${password}</p>`);
 
-topicDriverSelects.forEach((select) => {
-  select.addEventListener('change', () => {
-    selectedDriverKey = select.value;
-    topicDriverSelects.forEach((other) => {
-      other.value = selectedDriverKey;
-    });
-
-    const selectedRecord = records.find((record) => driverKey(record) === selectedDriverKey);
-    if (selectedRecord) {
-      const driverIdInput = document.getElementById('driverId');
-      const driverNameInput = document.getElementById('driverName');
-      if (driverIdInput) driverIdInput.value = normalizeDriverId(selectedRecord.driverId || '');
-      if (driverNameInput) driverNameInput.value = driverNameById(selectedRecord.driverId) || selectedRecord.driverName || '';
-    }
-
-    render();
-  });
-});
-
-bootstrap();
-
-
-
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', async () => {
-    try {
-      await navigator.serviceWorker.register('/sw.js');
-    } catch {
-      // Sem bloqueio para o fluxo principal caso o SW falhe.
-    }
-  });
+async function userAction(action, { id, name }, value) {
+  const patch = (body) => request(`/admin/users/${id}`, { method: 'PATCH', body });
+  if (action === 'approve' || action === 'enable') await patch({ active: true });
+  if (action === 'role') await patch({ role: value });
+  if (action === 'disable' && confirm(`Desativar o acesso de ${name}? A pessoa sai do sistema na hora; os lançamentos dela continuam.`)) await patch({ active: false });
+  if (action === 'refuse' && confirm(`Recusar o cadastro de ${name}?`)) await request(`/admin/users/${id}`, { method: 'DELETE' });
+  if (action === 'reset' && confirm(`Gerar uma nova senha para ${name}? A senha atual deixa de funcionar.`)) {
+    const password = temporaryPassword();
+    await patch({ password });
+    showPassword(name, password);
+  }
 }
+async function onUserEvent(e) {
+  const action = e.target.dataset.user;
+  if (!action || (action === 'role') !== (e.type === 'change')) return;
+  await attempt(() => userAction(action, e.target.closest('[data-id]').dataset, e.target.value));
+  if (currentUser) await attempt(loadAdmin);
+}
+$('users-list').addEventListener('click', onUserEvent);
+$('users-list').addEventListener('change', onUserEvent);
+
+onSubmit($('user-form'), async () => {
+  const password = temporaryPassword();
+  const user = await request('/admin/users', { method: 'POST', body: { name: $('user-name').value, username: $('user-username').value, role: $('user-role').value, password } });
+  $('user-form').reset();
+  showPassword(user.name, password);
+  await loadAdmin();
+}, toastError);
+
+onSubmit($('sla-form'), async () => {
+  const sla = Object.fromEntries(SLA_KEYS.map((key) => [key, Number($(`sla-${key}`).value)]));
+  await request('/admin/settings', { method: 'PATCH', body: { sla } });
+  toast('Limites de tempo salvos.');
+  reload();
+}, toastError);
+
+// --- início -----------------------------------------------------------------
+
+window.addEventListener('online', () => { if (currentUser) { flushQueue(); reload(); } });
+window.addEventListener('offline', () => { if (currentUser) setOffline(true); });
+document.addEventListener('DOMContentLoaded', () => { restoreDay(); boot(); }); // espera yard.js, carregado depois deste arquivo
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}); // sem HTTPS o app funciona, só não abre offline
