@@ -42,13 +42,13 @@
       <div class="app-shell">
         <aside class="sidebar">
           <h3>Menu</h3>
-          <button type="button" class="nav-btn active" data-topic="lancamentos">Lançamentos</button>
+          <button type="button" class="nav-btn active" id="nav-launch" data-topic="lancamentos">Lançamentos</button>
           <button type="button" class="nav-btn" data-topic="patio">Pátio agora</button>
           <button type="button" class="nav-btn" data-topic="agenda">Agendamentos</button>
-          <button type="button" class="nav-btn" data-topic="registros">Registros</button>
-          <button type="button" class="nav-btn" data-topic="relatorios">Relatórios</button>
-          <button type="button" class="nav-btn" data-topic="tv">Painel TV</button>
-          <button type="button" class="nav-btn" data-topic="ocorrencias">Ocorrências</button>
+          <button type="button" class="nav-btn staff-only" data-topic="registros">Registros</button>
+          <button type="button" class="nav-btn staff-only" data-topic="relatorios">Relatórios</button>
+          <button type="button" class="nav-btn staff-only" data-topic="tv">Painel TV</button>
+          <button type="button" class="nav-btn staff-only" data-topic="ocorrencias">Ocorrências</button>
           <button type="button" class="nav-btn admin-only" data-topic="admin">Administração</button>
           <button type="button" id="change-password" class="nav-btn logout">Trocar senha</button>
           <button type="button" id="logout" class="secondary">Sair</button>
@@ -59,10 +59,10 @@
           <div id="offline-box" class="notice hidden" role="status"></div>
           <div id="queue-box" class="notice hidden"></div>
           <section class="topic active" id="topic-lancamentos">
-            <h2>Novo lançamento</h2>
+            <h2 id="launch-title">Novo lançamento</h2>
             <div id="checkin-box" class="notice hidden" role="status"></div>
             <form id="driver-form" class="grid">
-              <input id="operationDate" type="date" required />
+              <input id="operationDate" class="staff-only" type="date" required />
               <input id="driverId" placeholder="ID de controle do motorista" required />
               <input id="driverName" placeholder="Motorista" required />
               <input id="plate" placeholder="Placa do cavalo" autocapitalize="characters" required />
@@ -71,21 +71,18 @@
               <datalist id="dock-options"></datalist>
               <input id="capacityTons" placeholder="Capacidade do veículo (t)" inputmode="decimal" />
               <label class="check"><input id="foreignPlate" type="checkbox" /> Placa estrangeira</label>
-              <div class="team-members"><label>Equipe (4 pessoas - em linhas)</label><div class="team-grid"><input id="teamMember1" placeholder="Pessoa 1 da equipe" /><input id="teamMember2" placeholder="Pessoa 2 da equipe" /><input id="teamMember3" placeholder="Pessoa 3 da equipe" /><input id="teamMember4" placeholder="Pessoa 4 da equipe" /></div></div>
-              <select id="status" required><option>Não liberado</option><option>Em carregamento</option><option>Liberado</option><option>Bloqueado</option></select>
+              <div class="team-members staff-only"><label>Equipe (4 pessoas - em linhas)</label><div class="team-grid"><input id="teamMember1" placeholder="Pessoa 1 da equipe" /><input id="teamMember2" placeholder="Pessoa 2 da equipe" /><input id="teamMember3" placeholder="Pessoa 3 da equipe" /><input id="teamMember4" placeholder="Pessoa 4 da equipe" /></div></div>
+              <select id="status" class="staff-only" required><option>Não liberado</option><option>Em carregamento</option><option>Liberado</option><option>Bloqueado</option></select>
               <input id="blockReason" class="hidden" placeholder="Motivo do bloqueio" />
               <input id="carrier" class="admin-only" placeholder="Transportadora (admin)" />
               <input id="client" class="admin-only" placeholder="Cliente (admin)" />
               <input id="document" class="admin-only" placeholder="NF/Ordem (admin)" />
-              <input id="invoiceNumber" placeholder="Notas fiscais (número ou chave de 44 dígitos)" />
-              <input id="sealNumber" placeholder="Lacres" />
-              <label class="field-label">Horário de chegada</label>
-              <input id="arrivalTimeInput" type="datetime-local" />
-              <fieldset id="driver-checks" class="checks"><legend>Conferência</legend></fieldset>
-              <label class="field-label">Foto cavalo</label>
-              <input id="horsePhotoInput" type="file" accept="image/*" />
-              <label class="field-label">Foto carreta</label>
-              <input id="trailerPhotoInput" type="file" accept="image/*" />
+              <input id="invoiceNumber" class="staff-only" placeholder="Notas fiscais (número ou chave de 44 dígitos)" />
+              <input id="sealNumber" class="staff-only" placeholder="Lacres" />
+              <label class="field">Horário de chegada<input id="arrivalTimeInput" type="datetime-local" /></label>
+              <fieldset id="driver-checks" class="checks staff-only"><legend>Conferência</legend></fieldset>
+              <label class="field">Foto cavalo<input id="horsePhotoInput" type="file" accept="image/*" /></label>
+              <label class="field">Foto carreta<input id="trailerPhotoInput" type="file" accept="image/*" /></label>
               <textarea id="notes" class="admin-only" placeholder="Observações (admin)"></textarea>
               <button type="submit">Registrar</button>
             </form>
@@ -219,7 +216,7 @@
               <form id="user-form" class="inline-form">
                 <input id="user-name" placeholder="Nome" required />
                 <input id="user-username" placeholder="Usuário" autocapitalize="none" autocomplete="off" required />
-                <select id="user-role" aria-label="Perfil"><option value="conferente">Conferente</option><option value="admin">Administrador</option></select>
+                <select id="user-role" aria-label="Perfil"><option value="conferente">Conferente</option><option value="portaria">Portaria</option><option value="admin">Administrador</option></select>
                 <button type="submit">Criar usuário</button>
               </form>
               <div id="users-list" class="list"></div>

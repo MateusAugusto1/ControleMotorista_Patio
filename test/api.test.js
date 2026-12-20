@@ -559,6 +559,103 @@ test('banco da versão anterior entra sem encher o pátio e sem tratar previsão
   await upgraded.close();
 });
 
+// --- perfil portaria --------------------------------------------------------
+
+async function gateClient() {
+  const name = `porteiro${serial += 1}`;
+  const { status, data } = await admin('POST', '/api/admin/users', { name, username: name, role: 'portaria', password: 'provisoria-1' });
+  assert.equal(status, 201);
+  const gate = client(base);
+  await gate.login(name, 'provisoria-1');
+  assert.equal((await gate('POST', '/api/password', { current: 'provisoria-1', next: 'senha-da-portaria' })).status, 200);
+  return Object.assign(gate, { id: data.id });
+}
+
+test('portaria: só chega às rotas liberadas para ela', async () => {
+  const gate = await gateClient();
+  const r = await add();
+  const a = (await admin('POST', '/api/appointments', { scheduledAt: new Date(Date.now() + 3600000).toISOString(), plate: 'UUU1A11' })).data;
+  const closed = [['GET', '/api/records'], ['GET', `/api/records/${r.id}/history`], ['DELETE', `/api/records/${r.id}`], ['GET', '/api/reports'], ['GET', '/api/reports/bottlenecks'], ['GET', '/api/docks'], ['GET', '/api/alerts'],
+    ['GET', '/api/export'], ['GET', '/api/export-all'], ['GET', '/api/incidents'], ['POST', '/api/incidents'], ['GET', '/api/exceptions'], ['GET', '/api/gate-logs'], ['GET', '/api/messages'], ['GET', '/api/calls'], ['GET', '/api/visitors'],
+    ['POST', '/api/appointments'], ['PATCH', `/api/appointments/${a.id}`], ['GET', '/api/admin/users'], ['PATCH', '/api/admin/settings'], ['POST', `/api/records/${r.id}/attachments`]];
+  for (const [method, url] of closed) assert.equal((await gate(method, url, method === 'GET' ? undefined : {})).status, 403, `${method} ${url}`);
+  for (const url of ['/api/overview', '/api/appointments', `/api/records/${r.id}/receipt`]) assert.equal((await gate('GET', url)).status, 200, url);
+});
+
+test('portaria: registra a chegada na fila e nada além disso', async () => {
+  const gate = await gateClient();
+  const arrivalTime = `${addDays(today, -1)}T15:00:00.000Z`;
+  const r = await add({ dock: '', status: 'Liberado', releasedAt: minutesAgo(1), exitTime: minutesAgo(0), team: 'X', client: 'X', priority: true, operationDate: today, arrivalTime }, gate);
+  assert.equal(r.stage, 'fila');
+  const saved = app.store.db.records.find((x) => x.id === r.id);
+  assert.deepEqual([saved.operationDate, saved.releasedAt, saved.exitTime, saved.team, saved.client, saved.invoiceNumber, saved.priority, saved.checklist.docOk, saved.createdByRole], [addDays(today, -1), null, null, '', '', '', false, false, 'portaria']);
+  assert.equal((await gate('POST', '/api/records', record({ plate: '55' }))).status, 400);
+  assert.equal((await conf('POST', '/api/records', record({ dock: '' }))).status, 400, 'só a portaria pode deixar a doca para depois');
+
+  for (const body of [{ calledAt: minutesAgo(0) }, { loadingStartedAt: minutesAgo(0), checklist: CHECKED }, { status: 'Liberado', checklist: CHECKED, invoiceNumber: '1', sealNumber: '1' }]) {
+    assert.match((await edit(r.id, body)).data.error, /Informe a doca/);
+  }
+  assert.equal((await edit(r.id, { calledAt: minutesAgo(0), dock: '12' }, conf)).data.stage, 'chamado', 'conferente trabalha no registro da portaria');
+
+  await admin('POST', '/api/appointments', { scheduledAt: new Date(Date.now() + 600000).toISOString(), plate: 'VVV1A11', dock: '14' });
+  assert.equal((await add({ plate: 'VVV1A11', dock: '' }, gate)).dock, '14', 'a doca vem do agendamento');
+});
+
+test('portaria: só dá saída a quem foi liberado', async () => {
+  const gate = await gateClient();
+  const exit = { exitTime: minutesAgo(0) };
+  const waiting = await add();
+  const loading = await add({ status: 'Em carregamento' });
+  const blocked = await add({ status: 'Bloqueado', blockReason: 'x' });
+  for (const r of [waiting, loading, blocked]) assert.equal((await edit(r.id, exit, gate)).status, 409);
+  assert.equal((await edit(waiting.id, { ...exit, emptyExitReason: 'desistiu' }, gate)).status, 403, 'sair sem carregar é decisão do conferente');
+
+  const free = await add({ status: 'Liberado' });
+  for (const body of [{ dock: '1' }, { status: 'Bloqueado', blockReason: 'x' }, { ...exit, arrivalTime: minutesAgo(500) }]) assert.equal((await edit(free.id, body, gate)).status, 403);
+  assert.equal((await edit(free.id, {}, gate)).status, 400);
+  assert.equal((await edit(free.id, exit, gate)).data.stage, 'saiu');
+  assert.equal((await edit(free.id, { exitTime: null }, gate)).status, 403, 'saída registrada só o administrador desfaz');
+});
+
+test('portaria: recebe só o que precisa para o portão', async () => {
+  const gate = await gateClient();
+  await add({ team: 'Equipe Secreta', client: 'Cliente Secreto', carrier: 'Transp Secreta', notes: 'Nota Secreta', arrivalTime: minutesAgo(400), capacityTons: 30 });
+  await admin('POST', '/api/incidents', { type: 'x', description: 'Ocorrência Secreta' });
+  const { data } = await gate('GET', '/api/overview');
+  assert.ok(!/Secret[ao]|"value"|"history"|"attachments"/.test(JSON.stringify(data)));
+  assert.equal(data.yard.vehicles.length, 1);
+  assert.equal(data.yard.vehicles[0].sealNumber, 'L1', 'o lacre é conferido na saída');
+  assert.deepEqual([data.role, data.records, data.incidents, data.docks], ['portaria', [], [], []]);
+});
+
+test('portaria: anexa foto só na própria chegada e não abre anexos', async () => {
+  const gate = await gateClient();
+  const photo = { fileName: 'cavalo.png', dataUrl: `data:image/png;base64,${Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64')}` };
+  const mine = await add({}, gate);
+  const sent = await gate('POST', `/api/records/${mine.id}/attachments`, photo);
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  assert.equal((await gate('GET', sent.data.url)).status, 403);
+  assert.equal((await conf('GET', sent.data.url)).status, 200);
+  assert.equal((await gate('POST', `/api/records/${(await add({}, conf)).id}/attachments`, photo)).status, 403);
+});
+
+test('perfil: trocar vale na hora, com a pessoa conectada, e nome desconhecido é recusado', async () => {
+  const gate = await gateClient();
+  const role = (value) => admin('PATCH', `/api/admin/users/${gate.id}`, { role: value });
+  for (const wrong of ['gerente', 'constructor', '', null]) assert.equal((await role(wrong)).status, 400, String(wrong));
+  assert.equal((await gate('GET', '/api/records')).status, 403);
+  assert.equal((await role('conferente')).data.role, 'conferente');
+  assert.equal((await gate('GET', '/api/records')).status, 200);
+  assert.equal((await role('portaria')).data.role, 'portaria');
+  assert.equal((await gate('GET', '/api/records')).status, 403);
+
+  // Cadastro público: o administrador escolhe o perfil antes de aprovar.
+  await client(base)('POST', '/api/register', { name: 'Novo', username: 'novoporteiro', password: '12345678' });
+  const { id } = (await admin('GET', '/api/admin/users')).data.find((u) => u.username === 'novoporteiro');
+  assert.equal((await admin('PATCH', `/api/admin/users/${id}`, { role: 'portaria' })).data.pending, true, 'escolher o perfil não aprova');
+  assert.deepEqual((({ role: r, active }) => [r, active])((await admin('PATCH', `/api/admin/users/${id}`, { active: true })).data), ['portaria', true]);
+});
+
 // --- arquivos da tela -------------------------------------------------------
 
 test('tudo que o modo offline guarda existe, e nada fora de public é servido', async () => {

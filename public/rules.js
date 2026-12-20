@@ -3,6 +3,7 @@
  * A tela avisa na hora (inclusive sem rede); o servidor confere de novo e tem a palavra final.
  */
 const Rules = (() => {
+  const ROLES = { conferente: 'Conferente', portaria: 'Portaria', admin: 'Administrador' };
   const STATUS = { waiting: 'Não liberado', loading: 'Em carregamento', released: 'Liberado', blocked: 'Bloqueado' };
 
   // --- placas (Resolução Contran 969/2022) ----------------------------------
@@ -107,7 +108,7 @@ const Rules = (() => {
     return { minutes, excessMin, hours: Math.ceil(excessMin / 60), running: !end };
   }
 
-  return { STATUS, STAGES, CHECKS, CHECKS_FOR, LEGAL_LIMIT_MIN, compact, plateKey, plateError, joinKeys, keyDigit, isValidKey, invoiceError, invoiceLabel, stageOf, inYard, missingFor, operationEnd, detentionOf };
+  return { ROLES, STATUS, STAGES, CHECKS, CHECKS_FOR, LEGAL_LIMIT_MIN, compact, plateKey, plateError, joinKeys, keyDigit, isValidKey, invoiceError, invoiceLabel, stageOf, inYard, missingFor, operationEnd, detentionOf };
 })();
 
 if (typeof module !== 'undefined') module.exports = Rules;

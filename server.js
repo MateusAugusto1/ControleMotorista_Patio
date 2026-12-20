@@ -12,6 +12,8 @@ const appointments = require('./lib/appointments');
 const reports = require('./lib/reports');
 const exporter = require('./lib/export');
 const { createUploads } = require('./lib/uploads');
+const { cleanRole } = require('./lib/fields');
+const { ROLES } = require('./public/rules');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -102,7 +104,7 @@ function upgradeDb(db) {
   db.records = db.records.map(rec.hydrateRecord);
   if (!db.yardControl) startYardControl(db);
   for (const user of db.users) {
-    user.role = user.role === 'admin' ? 'admin' : 'conferente';
+    if (!Object.hasOwn(ROLES, user.role)) user.role = 'conferente';
     if (auth.hasPublishedPassword(user)) user.mustChangePassword = true;
   }
   return db;
@@ -216,7 +218,10 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
   // --- rotas ----------------------------------------------------------------
 
   const routes = [];
-  /** access: 'public' | 'pending' (aceita quem ainda precisa trocar a senha) | 'user' | 'admin' */
+  /**
+   * access: 'public' | 'pending' (aceita quem ainda precisa trocar a senha) | 'gate' (todos os perfis)
+   * | 'user' (conferente e administrador) | 'admin'. A portaria só entra onde estiver escrito 'gate'.
+   */
   function route(method, pattern, access, handler, limit = MB) {
     const regex = new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[\\w-]+)')}$`);
     routes.push({ method, regex, access, handler, limit });
@@ -241,7 +246,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
     if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new HttpError(400, 'Usuário: de 3 a 40 letras sem acento, números, ponto, hífen ou sublinhado.');
     const password = cleanPassword(body.password);
     if (db.users.some((u) => u.username === username)) throw new HttpError(409, 'Usuário já existe.');
-    return { id: crypto.randomUUID(), name, username, passwordHash: await auth.hashPassword(password), role: body.role === 'admin' ? 'admin' : 'conferente', active: true, createdAt: nowIso() };
+    return { id: crypto.randomUUID(), name, username, passwordHash: await auth.hashPassword(password), role: cleanRole(body.role), active: true, createdAt: nowIso() };
   }
 
   // O cálculo do hash leva um instante: confere de novo se o nome continua livre antes de gravar.
@@ -311,7 +316,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
 
   // Atualização em tempo real
 
-  route('GET', '/api/events', 'user', ({ req, res }) => {
+  route('GET', '/api/events', 'gate', ({ req, res }) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SECURITY_HEADERS });
     res.write('retry: 3000\n\n');
     streams.set(res, req);
@@ -343,7 +348,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
   }
 
   /** Tudo que a tela precisa em uma única chamada, já filtrado no servidor. */
-  route('GET', '/api/overview', 'user', (ctx) => {
+  route('GET', '/api/overview', 'gate', (ctx) => {
     const { user, url } = ctx;
     const { settings } = db;
     const view = (r) => rec.viewRecord(r, user, db);
@@ -351,15 +356,18 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
     const today = todayIso();
     const driverId = rec.normDriverId(url.searchParams.get('driverId'));
     const pool = driverId ? db.records.filter((r) => r.driverId === driverId) : db.records;
-    const list = pool.filter((r) => r.operationDate === date);
+    // A portaria recebe o pátio e a agenda; registros do dia, relatórios e ocorrências vão vazios.
+    const history = rec.isGate(user) ? [] : pool;
+    const list = history.filter((r) => r.operationDate === date);
     const trailers = new Set(pool.map((r) => r.trailerPlate));
-    const incidents = driverId ? db.incidents.filter((i) => i.trailerPlate && trailers.has(i.trailerPlate)) : db.incidents;
+    const incidents = rec.isGate(user) ? [] : driverId ? db.incidents.filter((i) => i.trailerPlate && trailers.has(i.trailerPlate)) : db.incidents;
     const scheduled = appointments.onDate(db, date);
     const drivers = new Map();
     for (const r of db.records) if (r.driverId && !drivers.get(r.driverId)) drivers.set(r.driverId, r.driverName);
     return ok({
       date,
       today,
+      role: user.role, // o administrador pode mudar o perfil com a pessoa conectada
       generatedAt: nowIso(),
       records: list.map(view),
       yard: yard.board(db, view),
@@ -371,7 +379,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
       incidents: incidents.slice(0, 200).map(viewIncident),
       // Alerta é do que está no pátio agora, seja qual for o dia em que chegou.
       alerts: date === today ? reports.calcAlerts(pool, settings) : [],
-      performance: reports.calcPerformance(pool, url.searchParams.get('month')),
+      performance: reports.calcPerformance(history, url.searchParams.get('month')),
       drivers: [...drivers].map(([id, driverName]) => ({ id, driverName })).sort((a, b) => a.id.localeCompare(b.id, 'pt-BR', { numeric: true })),
     });
   });
@@ -380,12 +388,12 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
     const date = dayOf(ctx, '');
     return ok((date ? recordsOf(date) : db.records).map((r) => rec.viewRecord(r, ctx.user, db)));
   });
-  route('POST', '/api/records', 'user', (ctx) => commit(ctx, 'recordsUpdated', () => {
+  route('POST', '/api/records', 'gate', (ctx) => commit(ctx, 'recordsUpdated', () => {
     const record = rec.createRecord(db, { ...ctx.body, id: newId(db.records, ctx.body.id) }, ctx.user);
     db.records.unshift(record);
     return created(rec.viewRecord(record, ctx.user, db));
   }));
-  route('PATCH', '/api/records/:id', 'user', (ctx) => commit(ctx, 'recordsUpdated', () => {
+  route('PATCH', '/api/records/:id', 'gate', (ctx) => commit(ctx, 'recordsUpdated', () => {
     const current = findRecord(ctx.params.id);
     const next = rec.patchRecord(db, current, ctx.body, ctx.user);
     db.records[db.records.indexOf(current)] = next;
@@ -406,7 +414,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
   });
   route('GET', '/api/records/:id/history', 'user', ({ params, user }) => ok(rec.viewHistory(findRecord(params.id), user)));
 
-  route('GET', '/api/records/:id/receipt', 'user', ({ params, user }) => {
+  route('GET', '/api/records/:id/receipt', 'gate', ({ params, user }) => {
     const record = findRecord(params.id);
     const view = { ...rec.viewRecord(record, user, db), history: record.history };
     return download(exporter.buildReceipt(view, db.settings.company, user), 'application/pdf', `comprovante-${record.plate.replace(/[^A-Z0-9]/g, '')}-${record.operationDate}.pdf`);
@@ -415,7 +423,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
   // Agendamentos
 
   const viewAppointment = (a, user) => appointments.viewAppointment(a, db, user);
-  route('GET', '/api/appointments', 'user', (ctx) => ok(appointments.onDate(db, dayOf(ctx)).map((a) => viewAppointment(a, ctx.user))));
+  route('GET', '/api/appointments', 'gate', (ctx) => ok(appointments.onDate(db, dayOf(ctx)).map((a) => viewAppointment(a, ctx.user))));
   route('POST', '/api/appointments', 'admin', (ctx) => commit(ctx, 'appointmentsUpdated', () => {
     const appointment = appointments.createAppointment(db, newId(db.appointments, ctx.body.id), ctx.body, ctx.user);
     db.appointments.push(appointment);
@@ -446,8 +454,9 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
     }
   }
 
-  route('POST', '/api/records/:id/attachments', 'user', (ctx) => attach(ctx, 'recordsUpdated', () => {
+  route('POST', '/api/records/:id/attachments', 'gate', (ctx) => attach(ctx, 'recordsUpdated', () => {
     const record = findRecord(ctx.params.id);
+    if (rec.isGate(ctx.user) && record.createdBy !== ctx.user.username) throw new HttpError(403, 'A portaria anexa fotos só nas chegadas que ela mesma registrou.');
     if (!rec.isAdmin(ctx.user) && record.createdByRole === 'admin') throw new HttpError(403, 'Conferente não pode alterar lançamento feito por administrador.');
     return record;
   }, (record, item) => {
@@ -577,7 +586,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
       const target = findUser(ctx.params.id);
       const next = { ...target };
       if (body.name !== undefined) next.name = rec.cleanText('nome', body.name) || target.name;
-      if (body.role !== undefined) next.role = body.role === 'admin' ? 'admin' : 'conferente';
+      if (body.role !== undefined) next.role = cleanRole(body.role);
       if (body.active !== undefined) { next.active = Boolean(body.active); next.pending = false; }
       if (passwordHash) Object.assign(next, { passwordHash, mustChangePassword: true, tokenVersion: (target.tokenVersion || 0) + 1 });
       if (isActiveAdmin(target) && !isActiveAdmin(next) && db.users.filter(isActiveAdmin).length === 1) {
@@ -723,6 +732,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
   async function serveUpload(req, res, name) {
     const user = currentUser(req);
     if (!user || user.mustChangePassword) throw new HttpError(401, 'Entre no sistema para ver este arquivo.');
+    if (rec.isGate(user)) throw new HttpError(403, 'O perfil portaria não abre anexos.');
     const file = await uploads.read(name);
     res.writeHead(200, { 'Content-Type': file.mime, 'Content-Disposition': file.disposition, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
     res.end(file.content);
@@ -750,6 +760,7 @@ async function createApp({ dataDir, uploadDir, adminPassword = process.env.ADMIN
       if (!ctx.user) throw new HttpError(401, 'Sessão encerrada. Entre novamente.');
       if (ctx.user.mustChangePassword && match.access !== 'pending') throw new HttpError(403, 'Troque a senha para continuar.', 'PASSWORD_CHANGE_REQUIRED');
       if (match.access === 'admin' && !rec.isAdmin(ctx.user)) throw new HttpError(403, 'Somente administrador.');
+      if (match.access === 'user' && rec.isGate(ctx.user)) throw new HttpError(403, 'O perfil portaria não tem acesso a esta função.');
     }
     if (req.method !== 'GET') ctx.body = await readBody(req, match.limit);
 
