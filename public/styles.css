@@ -19,6 +19,7 @@ button{background:var(--primary);border-color:var(--primary);color:#fff;font-wei
 .content{border:1px solid var(--line);border-radius:16px;background:#fff;padding:1rem}
 .role-hint{border:1px solid var(--line);border-radius:10px;padding:.55rem .65rem;margin:.2rem 0 .8rem;font-size:.92rem}
 .role-hint.admin{background:#fff3f4;color:#7f0911}
+.role-hint.portaria{background:#f3f9f4;color:#1f4d2c}
 .role-hint.conferente{background:#f7fafc;color:#304458}
 .topic{display:none}.topic.active{display:block}
 
@@ -29,7 +30,6 @@ button{background:var(--primary);border-color:var(--primary);color:#fff;font-wei
 .team-grid input{border-left:4px solid var(--primary);background:#fff}
 textarea{grid-column:1/-1;min-height:82px}
 
-.field-label{display:flex;align-items:center;font-size:.82rem;color:var(--primary-dark);font-weight:600}
 .inline-form{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin:.8rem 0}
 .inline-form input,.inline-form select{min-width:190px}
 .report-editor{border:1px solid var(--line);border-radius:12px;padding:.7rem;background:#fff8f9;margin:.7rem 0}

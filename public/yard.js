@@ -53,12 +53,18 @@ function checklistFrom(step, record, values) {
 
 const dockField = (record) => ({ name: 'dock', label: 'Doca', value: record.dock, list: 'dock-options', disabled: record.lockedForConferente });
 
+/** A chegada registrada na portaria pode vir sem doca: quem chama ou inicia a carga define. */
+function dockChange(record, v) {
+  required(v.dock || record.dock, 'Informe a doca.');
+  return v.dock ? { dock: v.dock } : {};
+}
+
 const callVehicle = (record) => ask({
   title: `Chamar ${record.plate}`,
   note: 'O veículo aparece no Painel TV e a doca fica reservada para ele.',
   fields: [dockField(record)],
   button: 'Chamar',
-  save: (v) => changeRecord(record, { ...(v.dock && { dock: v.dock }), calledAt: new Date().toISOString() }, 'Chamada'),
+  save: (v) => changeRecord(record, { ...dockChange(record, v), calledAt: new Date().toISOString() }, 'Chamada'),
 });
 
 const startLoading = (record, time) => ask({
@@ -68,7 +74,7 @@ const startLoading = (record, time) => ask({
   save: (v) => {
     const checklist = checklistFrom('start', record, v);
     assertChecklist('start', { ...record, checklist });
-    return changeRecord(record, { ...(v.dock && { dock: v.dock }), checklist, loadingStartedAt: timeOf(v.loadingStartedAt, 'o horário de início') }, 'Início da carga');
+    return changeRecord(record, { ...dockChange(record, v), checklist, loadingStartedAt: timeOf(v.loadingStartedAt, 'o horário de início') }, 'Início da carga');
   },
 });
 
@@ -76,6 +82,7 @@ const finishLoading = (record, time) => ask({
   title: `Finalizar carga · ${record.plate}`,
   note: 'Depois de finalizar, o veículo fica liberado e aguardando a saída.',
   fields: [
+    ...(record.dock ? [] : [dockField(record)]),
     ...(record.loadingStartedAt ? [] : [{ name: 'loadingStartedAt', label: 'Início da carga (se souber)', type: 'datetime-local' }]),
     timeField('releasedAt', 'Finalização', time),
     { name: 'invoiceNumber', label: 'Notas fiscais (número ou chave de 44 dígitos)', value: record.invoiceNumber },
@@ -89,6 +96,7 @@ const finishLoading = (record, time) => ask({
     assertFields(v);
     assertChecklist('release', { ...record, ...v, checklist });
     return changeRecord(record, {
+      ...dockChange(record, v),
       ...(v.loadingStartedAt && { loadingStartedAt: toIso(v.loadingStartedAt) }),
       releasedAt: timeOf(v.releasedAt, 'o horário de finalização'), invoiceNumber: v.invoiceNumber, sealNumber: v.sealNumber, capacityTons: v.capacityTons, checklist,
     }, 'Finalização');
@@ -99,7 +107,7 @@ const registerExit = (record) => {
   const empty = record.status !== STATUS.released;
   return ask({
     title: `Registrar saída · ${record.plate}`,
-    note: empty ? 'Este veículo ainda não foi liberado. Registre o motivo da saída sem carregar.' : '',
+    note: empty ? 'Este veículo ainda não foi liberado. Registre o motivo da saída sem carregar.' : `Confira no veículo: lacres ${record.sealNumber || 'não informados'} · notas ${Rules.invoiceLabel(record.invoiceNumber) || 'não informadas'}.`,
     fields: [timeField('exitTime', 'Saída'), ...(empty ? [{ name: 'emptyExitReason', label: 'Motivo', list: 'exit-reasons', options: ['Carreta recusada', 'Documentação irregular', 'Desistência do motorista', 'Sem carga disponível'] }] : [])],
     button: 'Registrar saída',
     save: (v) => changeRecord(record, { exitTime: timeOf(v.exitTime, 'o horário de saída'), ...(empty && { emptyExitReason: required(v.emptyExitReason, 'Informe o motivo.') }) }, 'Saída'),
@@ -166,14 +174,16 @@ function legalTime(record) {
     ${value && html` · estadia estimada ${money(value)}`}${left <= 0 && isAdmin() && !record.capacityTons && ' · informe a capacidade para estimar a estadia'}</small>`;
 }
 
+const GATE_BUTTONS = { saida: [['exit', 'Registrar saída']] };
+
 function yardCard(record, index) {
-  const buttons = [...YARD_BUTTONS[record.stage], ...(isAdmin() && record.stage === 'fila' ? [['priority', record.priority ? 'Tirar prioridade' : 'Dar prioridade']] : []), ['receipt', 'Comprovante'], ['edit', 'Detalhes']];
+  const buttons = isGate() ? [...(GATE_BUTTONS[record.stage] || []), ['receipt', 'Comprovante']] : [...YARD_BUTTONS[record.stage], ...(isAdmin() && record.stage === 'fila' ? [['priority', record.priority ? 'Tirar prioridade' : 'Dar prioridade']] : []), ['receipt', 'Comprovante'], ['edit', 'Detalhes']];
   // Desbloquear lançamento do administrador é decisão dele.
   const allowed = buttons.filter(([action]) => !(action === 'unblock' && record.lockedForConferente));
   return html`<article class="yard-card" data-id="${record.id}">
     <header>${record.stage === 'fila' && html`<span class="position">${index + 1}º</span>`}<strong>${record.plate}</strong> / ${record.trailerPlate || '-'}
       ${record.priority && html`<span class="tag strong" title="${record.priorityReason}">Prioridade</span>`}${record.scheduledAt && html`<span class="tag">Agendado ${brTime(record.scheduledAt)}</span>`}</header>
-    <p>${record.driverName} · Doca ${record.dock || '-'}</p>
+    <p>${record.driverName} · ${record.dock ? `Doca ${record.dock}` : 'Doca a definir'}</p>
     ${record.stage === 'bloqueado' && html`<p class="blocked-reason">${record.blocks[0]?.reason || 'Motivo não informado'}</p>`}
     ${legalTime(record)}
     <div class="actions">${allowed.map(([action, label], i) => html`<button type="button" class="mini ${i > 0 && 'secondary'}" data-yard="${action}">${label}</button>`)}</div>

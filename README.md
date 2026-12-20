@@ -25,18 +25,25 @@ Na primeira abertura da versão 3.1, registros com data anterior a ontem e sem h
 
 ## Perfis
 
-| | Conferente | Administrador |
-|---|---|---|
-| Lançar, chamar, carregar, liberar, registrar saída, bloquear, emitir comprovante | sim | sim |
-| Alterar registro feito por administrador | horários, conferência, notas, lacres, capacidade e bloqueio | sim |
-| Desbloquear | só em registro de conferente | sim |
-| Alterar registro com saída | não | sim |
-| Dar prioridade na fila, criar e mudar agendamentos | não | sim |
-| Transportadora, cliente, documento, observações, valor da estadia | não vê | sim |
-| Exportar | CSV do dia | CSV, Excel e PDF, do dia ou de todos |
-| Excluir registro, usuários, docas, regras e limites | não | sim |
+| | Portaria | Conferente | Administrador |
+|---|---|---|---|
+| Registrar chegada, com fotos | sim | sim | sim |
+| Ver o pátio e a agenda, emitir comprovante | sim | sim | sim |
+| Registrar saída | só de veículo liberado | sim | sim |
+| Chamar, carregar, liberar, bloquear | não | sim | sim |
+| Registrar saída sem carregar, com motivo | não | sim | sim |
+| Ver registros do dia, relatórios, ocorrências e anexos | não | sim | sim |
+| Alterar registro feito por administrador | não | horários, conferência, notas, lacres, capacidade e bloqueio | sim |
+| Desbloquear | não | menos em registro de administrador | sim |
+| Alterar registro com saída | não | não | sim |
+| Dar prioridade na fila, criar e mudar agendamentos | não | não | sim |
+| Transportadora, cliente, documento, observações, valor da estadia | não vê | não vê | sim |
+| Exportar | não | CSV do dia | CSV, Excel e PDF, do dia ou de todos |
+| Excluir registro, usuários, docas, regras e limites | não | não | sim |
 
-"Criar conta" na tela de acesso envia um pedido, que o administrador aprova em **Administração**.
+A portaria pode registrar a chegada sem a doca. Ela vem do agendamento, se houver, ou é definida por quem chamar o veículo. Erro de digitação da portaria é corrigido pelo conferente.
+
+"Criar conta" na tela de acesso envia um pedido. Em **Administração**, o administrador escolhe o perfil e aprova. Trocar o perfil de alguém vale na hora, mesmo com a pessoa conectada.
 
 ## Fluxo do pátio
 

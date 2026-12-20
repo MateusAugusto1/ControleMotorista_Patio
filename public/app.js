@@ -37,6 +37,7 @@ const brDay = (iso) => String(iso || '').split('-').reverse().join('/');
 const brDateTime = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
 const duration = (min) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`);
 const isAdmin = () => currentUser?.role === 'admin';
+const isGate = () => currentUser?.role === 'portaria';
 
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -233,6 +234,7 @@ async function reload() {
   try {
     const data = await request(`/overview?${params}`);
     if (ticket !== reloadTicket || !currentUser) return; // chegou uma resposta mais nova
+    if (data.role && data.role !== currentUser.role) { await enterApp({ ...currentUser, role: data.role }); return; }
     overview = data;
     setOffline(false);
     Offline.saveSnapshot({ userId: currentUser.id, data }).catch(() => {});
@@ -330,21 +332,30 @@ function showAuth(message = '') {
   $('auth-message').textContent = message;
 }
 
+const ROLE_HINTS = {
+  admin: 'Perfil administrador: acesso completo, incluindo usuários, limites de tempo e exportações.',
+  conferente: 'Perfil conferente: lançamentos, horários e acompanhamento.',
+  portaria: 'Perfil portaria: registra a chegada e a saída e acompanha o pátio.',
+};
 function showApp() {
-  const admin = isAdmin();
+  const { role } = currentUser;
   $('auth-card').classList.add('hidden');
   $('app-card').classList.remove('hidden');
   $('login-form').reset();
   $('auth-message').textContent = '';
-  $('session-info').textContent = `${currentUser.name} (${admin ? 'Administrador' : 'Conferente'})`;
-  $('role-hint').textContent = admin
-    ? 'Perfil administrador: acesso completo, incluindo usuários, limites de tempo e exportações.'
-    : 'Perfil conferente: lançamentos, horários e acompanhamento.';
-  $('role-hint').className = `role-hint ${admin ? 'admin' : 'conferente'}`;
-  document.querySelectorAll('.admin-only').forEach((el) => {
-    el.classList.toggle('hidden', !admin);
-    if ('disabled' in el) el.disabled = !admin;
+  $('session-info').textContent = `${currentUser.name} (${Rules.ROLES[role]})`;
+  $('role-hint').textContent = ROLE_HINTS[role];
+  $('role-hint').className = `role-hint ${role}`;
+  // admin-only: só administrador. staff-only: todos, menos a portaria.
+  document.querySelectorAll('.admin-only, .staff-only').forEach((el) => {
+    const allowed = el.classList.contains('admin-only') ? isAdmin() : !isGate();
+    el.classList.toggle('hidden', !allowed);
+    if ('disabled' in el) el.disabled = !allowed;
   });
+  $('nav-launch').textContent = isGate() ? 'Registrar chegada' : 'Lançamentos';
+  $('launch-title').textContent = isGate() ? 'Registrar chegada' : 'Novo lançamento';
+  $('dock').required = !isGate();
+  $('dock').placeholder = isGate() ? 'Doca (se souber)' : 'Doca';
   clearCheckin();
   openTopic('lancamentos');
 }
@@ -520,7 +531,7 @@ onSubmit($('driver-form'), async () => {
     const file = $(input).files?.[0];
     if (file) await attempt(() => sendFile(`/records/${id}/attachments`, file, `${prefix}-${file.name}`, `Foto ${prefix} · ${payload.plate}`));
   }
-  if (!saved.queued) toast(`Lançamento de ${payload.driverName} registrado.`);
+  if (!saved.queued) toast(`${isGate() ? 'Chegada' : 'Lançamento'} de ${payload.driverName} ${isGate() ? 'registrada' : 'registrado'}.`);
   $('driver-form').reset();
   clearCheckin();
   showBlockReason();
@@ -886,6 +897,8 @@ $('tvAutoRefresh').addEventListener('change', setupTvRefresh);
 
 // --- administração ----------------------------------------------------------
 
+const roleSelect = (u) => html`<select class="mini" data-user="role" aria-label="Perfil de ${u.name}">${Object.entries(Rules.ROLES).map(([role, label]) => html`<option value="${role}" ${u.role === role && 'selected'}>${label}</option>`)}</select>`;
+
 async function loadAdmin() {
   const [users, settings] = await Promise.all([request('/admin/users'), request('/admin/settings')]);
   renderSettings(settings);
@@ -893,10 +906,9 @@ async function loadAdmin() {
   setHtml($('users-list'), users.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name, 'pt-BR')).map((u) => html`
     <div class="list-item user-item ${u.pending && 'pending'}" data-id="${u.id}" data-name="${u.name}">
       <div><strong>${u.name}</strong> · ${u.username}<br><small>${u.pending ? 'Aguardando aprovação' : u.active ? (u.mustChangePassword ? 'Ativo · vai trocar a senha no próximo acesso' : 'Ativo') : 'Acesso desativado'}</small></div>
-      <div class="actions">${u.pending
+      <div class="actions">${roleSelect(u)}${u.pending
     ? html`<button type="button" class="mini" data-user="approve">Aprovar</button><button type="button" class="mini remove" data-user="refuse">Recusar</button>`
-    : html`<select class="mini" data-user="role" aria-label="Perfil de ${u.name}"><option value="conferente">Conferente</option><option value="admin" ${u.role === 'admin' && 'selected'}>Administrador</option></select>
-        <button type="button" class="mini secondary" data-user="reset">Nova senha</button>
+    : html`<button type="button" class="mini secondary" data-user="reset">Nova senha</button>
         <button type="button" class="mini ${u.active ? 'remove' : 'secondary'}" data-user="${u.active ? 'disable' : 'enable'}">${u.active ? 'Desativar' : 'Reativar'}</button>`}</div>
     </div>`));
 }
